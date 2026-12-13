@@ -1,0 +1,256 @@
+{
+  "title": "HVAC Manager",
+  "config": {
+    "step": {
+      "user": {
+        "title": "HVAC Manager",
+        "description": "Select the existing sources. The controller starts in shadow mode.",
+        "data": {
+          "thermostat": "Thermostat",
+          "stage_source": "Ecobee heating stage source (optional)",
+          "indoor": "Primary indoor temperature",
+          "humidity": "Primary indoor humidity",
+          "weather": "WeatherFlow forecast",
+          "nws": "Optional NWS condition fallback",
+          "day_ahead": "Combined day-ahead electricity price",
+          "running": "Combined running-hour electricity price",
+          "door_1": "First sliding door",
+          "door_2": "Second sliding door",
+          "pjm": "PJM peak sensor",
+          "comed": "ComEd peak sensor",
+          "raw_rt": "Optional ComEd five-minute sensor",
+          "raw_da": "Raw day-ahead coverage sensor"
+        }
+      }
+    },
+    "error": {
+      "entity_missing": "Choose an existing entity.",
+      "entity_domain": "Choose an entity of the required domain.",
+      "temperature_unit": "Choose a temperature sensor reporting Fahrenheit or Celsius.",
+      "invalid_bounds": "Check the temperature limits, heat/cool separation and price thresholds.",
+      "invalid_rate": "Enter a valid decimal rate and effective date."
+    },
+    "abort": {
+      "already_configured": "HVAC Manager already has a configuration."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "HVAC Manager options",
+        "menu_options": {
+          "inputs": "Inputs",
+          "policy": "Policy and commissioning",
+          "equipment": "Equipment",
+          "tariff": "Dated Nicor override"
+        }
+      },
+      "inputs": {
+        "title": "Input entities",
+        "data": {
+          "thermostat": "Thermostat",
+          "stage_source": "Ecobee heating stage source (optional)",
+          "indoor": "Primary indoor temperature",
+          "humidity": "Primary indoor humidity",
+          "weather": "WeatherFlow forecast",
+          "nws": "Optional NWS condition fallback",
+          "day_ahead": "Combined day-ahead electricity price",
+          "running": "Combined running-hour electricity price",
+          "door_1": "First sliding door",
+          "door_2": "Second sliding door",
+          "pjm": "PJM peak sensor",
+          "comed": "ComEd peak sensor",
+          "raw_rt": "Optional ComEd five-minute sensor",
+          "raw_da": "Raw day-ahead coverage sensor"
+        }
+      },
+      "policy": {
+        "title": "Policy and commissioning",
+        "data": {
+          "normal_low": "Normal lower limit (°F)",
+          "normal_high": "Normal upper limit (°F)",
+          "extreme_low": "Extreme lower limit (°F)",
+          "extreme_high": "Extreme upper limit (°F)",
+          "high_enter": "High-price threshold (¢/kWh)",
+          "high_exit": "High-price exit (¢/kWh)",
+          "extreme_enter": "Extreme-price threshold (¢/kWh)",
+          "extreme_exit": "Extreme-price exit (¢/kWh)",
+          "hold_hours": "Default hold duration (hours)",
+          "separation": "Minimum heat/cool separation (°F)",
+          "ownership_verified": "Thermostat ownership reviewed and verified",
+          "peak_verified": "Peak providers, timing and cap reviewed and verified",
+          "pjm_hour_ending": "PJM forecast times use hour-ending labels",
+          "comed_hour_ending": "ComEd forecast times use hour-ending labels"
+        }
+      },
+      "equipment": {
+        "title": "Equipment inputs",
+        "description": "Leave unverified equipment data blank. Enter total furnace electrical draw for each stage.",
+        "data": {
+          "ac_kw": "AC electrical input (kW)",
+          "heat1_kw": "Stage 1 total furnace electrical input (kW)",
+          "heat2_kw": "Stage 2 total furnace electrical input (kW)",
+          "heat1_btuh": "Stage 1 gas input (BTU/h)",
+          "heat2_btuh": "Stage 2 gas input (BTU/h)",
+          "stage_delta": "Verified staging differential (°F)",
+          "stage_minutes": "Verified staging timer (minutes)",
+          "run_on_minutes": "Verified maximum run-on (minutes)",
+          "cycle_minutes": "Minimum run time (minutes)",
+          "off_minutes": "Minimum off time (minutes)",
+          "deadband": "Thermostat deadband (°F)"
+        }
+      },
+      "tariff": {
+        "title": "Dated Nicor override",
+        "description": "Use USD per therm, or a fraction for the utility fund tax. Remove an override by selecting its component and effective date.",
+        "data": {
+          "component": "Component",
+          "effective_from": "Effective date",
+          "rate": "Rate",
+          "remove": "Remove this dated override"
+        }
+      }
+    },
+    "error": {
+      "entity_missing": "Choose an existing entity.",
+      "entity_domain": "Choose an entity of the required domain.",
+      "temperature_unit": "Choose a temperature sensor reporting Fahrenheit or Celsius.",
+      "invalid_bounds": "Check the temperature limits, heat/cool separation and price thresholds.",
+      "invalid_rate": "Enter a valid decimal rate and effective date."
+    }
+  },
+  "entity": {
+    "select": {
+      "controller_mode": {
+        "name": "Controller mode",
+        "state": {
+          "disabled": "Disabled",
+          "shadow": "Shadow",
+          "automatic": "Automatic"
+        }
+      }
+    },
+    "sensor": {
+      "status": {
+        "name": "Status"
+      },
+      "cost": {
+        "name": "Estimated cost today"
+      },
+      "kwh": {
+        "name": "Estimated HVAC electricity today"
+      },
+      "therms": {
+        "name": "Estimated furnace gas today"
+      },
+      "readiness": {
+        "name": "Next readiness time"
+      },
+      "prediction_error": {
+        "name": "Temperature prediction error"
+      }
+    }
+  },
+  "issues": {
+    "masked_price": {
+      "title": "Combined electricity curve contains a masked supply gap",
+      "description": "A dated raw supply interval is missing while the combined sensor reports a number. Correct the upstream template before relying on that interval."
+    },
+    "nicor": {
+      "title": "Nicor component {component} could not be verified",
+      "description": "HVAC Manager retained the last available component estimate. Review the official source or set a dated override."
+    },
+    "peak_source": {
+      "title": "Peak provider freshness is unverified",
+      "description": "Check that the selected peak entities are reporting. PJM Sensor 2.3.1 uses a bounded HA report heartbeat. Other sources need upstream freshness metadata."
+    }
+  },
+  "services": {
+    "set_hold": {
+      "name": "Set hold",
+      "description": "Apply or queue a temperature hold.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry ID",
+          "description": "Leave blank to use the configured HVAC Manager entry."
+        },
+        "target": {
+          "name": "Target temperature (°F)",
+          "description": "Temperature in Fahrenheit."
+        },
+        "duration": {
+          "name": "Duration (minutes)",
+          "description": "Length of the hold in minutes. Leave blank to use the integration default."
+        },
+        "tag": {
+          "name": "Learning tag",
+          "description": "Temporary holds are excluded from learning."
+        }
+      }
+    },
+    "set_ready_by": {
+      "name": "Set ready by",
+      "description": "Request a temperature by a dated deadline.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry ID",
+          "description": "Leave blank to use the configured HVAC Manager entry."
+        },
+        "target": {
+          "name": "Target temperature (°F)",
+          "description": "Temperature in Fahrenheit."
+        },
+        "time": {
+          "name": "Offset-aware timestamp",
+          "description": "ISO 8601 deadline with a time zone offset, within 36 hours."
+        }
+      }
+    },
+    "resume": {
+      "name": "Resume",
+      "description": "Clear managed holds and optionally release the manual-Off guard.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry ID",
+          "description": "Leave blank to use the configured HVAC Manager entry."
+        },
+        "release_manual_off": {
+          "name": "Release manual Off",
+          "description": "Explicitly give HVAC Manager permission to resume from manual Off."
+        },
+        "mode": {
+          "name": "Intended HVAC mode",
+          "description": "Thermostat mode to resume after releasing manual Off."
+        }
+      }
+    },
+    "release_peak": {
+      "name": "Release peak",
+      "description": "Release a selected active peak hour for the remainder of its interval.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry ID",
+          "description": "Leave blank to use the configured HVAC Manager entry."
+        },
+        "event_id": {
+          "name": "Peak event ID",
+          "description": "The billing-hour identifier shown in the dashboard."
+        }
+      }
+    },
+    "undo_learning": {
+      "name": "Undo learning",
+      "description": "Undo the latest change for a context or reset learned preferences.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry ID",
+          "description": "Leave blank to use the configured HVAC Manager entry."
+        },
+        "change_id": {
+          "name": "Preference change ID or reset",
+          "description": "The preference change identifier shown in the dashboard, or reset."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,70 @@
+set_hold:
+  fields:
+    entry_id:
+      selector:
+        text:
+    target:
+      required: true
+      selector:
+        number:
+          min: 45
+          max: 95
+          step: 0.1
+          unit_of_measurement: "°F"
+    duration:
+      selector:
+        number:
+          min: 5
+          max: 1440
+          unit_of_measurement: min
+    tag:
+      selector:
+        select:
+          options: [temporary, learn]
+set_ready_by:
+  fields:
+    entry_id:
+      selector:
+        text:
+    target:
+      required: true
+      selector:
+        number:
+          min: 45
+          max: 95
+          step: 0.1
+          unit_of_measurement: "°F"
+    time:
+      required: true
+      selector:
+        text:
+resume:
+  fields:
+    entry_id:
+      selector:
+        text:
+    release_manual_off:
+      selector:
+        boolean:
+    mode:
+      selector:
+        select:
+          options: [heat, cool, heat_cool, auto]
+release_peak:
+  fields:
+    entry_id:
+      selector:
+        text:
+    event_id:
+      required: true
+      selector:
+        text:
+undo_learning:
+  fields:
+    entry_id:
+      selector:
+        text:
+    change_id:
+      required: true
+      selector:
+        text:
