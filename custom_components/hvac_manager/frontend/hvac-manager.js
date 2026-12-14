@@ -359,6 +359,10 @@ class HVACManagerView extends HTMLElement {
         ${change ? `<button data-action="undo_learning" data-id="${escape(change.id)}">Undo</button>` : ""}</p>`;
     }).join("");
     const upcoming = steps[0];
+    const priced = (key, format) => totals[key] == null && totals.known?.[key] != null ?
+      `${format(totals.known[key])} (partial)` : format(totals[key]);
+    const plannedCost = (amount) => manualOff ? "Manual Off" : money(amount);
+    const readiness = actual.ready ? plan?.readiness ?? "Awaiting plan" : "No Ready by request";
     const recoveryRows = [1, 2].map((stage) => {
       const stats = stageRecovery?.[stage];
       if (!stats) return [`Stage ${stage} observed warming`, "No qualifying data"];
@@ -391,21 +395,23 @@ class HVACManagerView extends HTMLElement {
       ])}</dl><p class="muted">Circulation and accessory draw are unverified.${commissioning.fan_auto_available ? "" :
         " Fan Auto availability is unverified."}</p></section>
       <section><h2>Estimated cost</h2><dl>${list([
-        ["Today / plan remainder", `${money(totals.cost)} / ${money(plan?.cost)}`],
-        ["Electricity at configured rates", `${money(totals.electric)} / ${money(electricity)}`],
-        ["Furnace gas", `${money(totals.gas)} / ${money(gas)}`],
-        ["Observed-action estimate", `${fixed(totals.kwh,2)} kWh · ${fixed(totals.therms,2)} therms`],
+        ["Today / plan remainder", `${priced("cost", money)} / ${plannedCost(plan?.cost)}`],
+        ["Electricity at configured rates", `${priced("electric", money)} / ${plannedCost(electricity)}`],
+        ["Furnace gas", `${priced("gas", money)} / ${plannedCost(gas)}`],
+        ["Observed-action estimate", `${priced("kwh", v => fixed(v,2) + " kWh")} · ${priced("therms", v => fixed(v,2) + " therms")}`],
         ["Marginal gas", rates.gas_price == null ? "Unavailable" : money(rates.gas_price) + "/therm"],
         ["Price tier", actual.tier],
         ["Current / expected hourly price", [rates.current_running,rates.current_expected]
           .map(v => fixed(v == null ? null : v*100)).join(" / ") + " ¢/kWh"],
-        ["Comparable baseline", money(plan?.baseline)],
-      ])}</dl><p class="muted">${escape(totals.quality)}. ${escape(plan?.quality ?? "")}</p></section>
+        ["Comparable baseline", plannedCost(plan?.baseline)],
+      ])}</dl><p class="muted">${escape(totals.quality)}. ${manualOff ? "Planning is paused by Manual Off." : escape(plan?.quality ?? "")}</p></section>
       <section><h2>Readiness and confidence</h2><dl>${list([
-        ["Requested ready by", labelTime(actual.ready?.time)],
-        ["Nominal / slower recovery", labelTime(plan?.nominal) + " / " + labelTime(plan?.conservative)],
-        ["Readiness", plan?.readiness ?? "Unavailable"], ["Heating response", model.heating ? "Fitted estimate" : "Unverified"],
-        ["Readiness exposure", plan?.readiness_error == null ? "Unavailable" : fixed(plan.readiness_error) + " °F·min predicted"],
+        ["Requested ready by", actual.ready ? labelTime(actual.ready.time) : "No request"],
+        ...(actual.ready ? [
+          ["Nominal / slower recovery", labelTime(plan?.nominal) + " / " + labelTime(plan?.conservative)],
+          ["Readiness exposure", plan?.readiness_error == null ? "Unavailable" : fixed(plan.readiness_error) + " °F·min predicted"],
+        ] : []),
+        ["Readiness", readiness], ["Heating response", model.heating ? "Fitted estimate" : "Unverified"],
         ["Cooling response", model.cooling ? "Fitted estimate" : "Unverified"], ["Moisture model", model.moisture],
         ["Held-out error", Object.entries(model.errors).map(([k,v]) => k+" "+fixed(v,2)+" °F").join(", ") || "Unavailable"],
         ["Peak outer-bound exposure", plan ? fixed(plan.violations[2]) + " °F·min predicted" : "Unavailable"],

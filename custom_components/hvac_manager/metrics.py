@@ -186,8 +186,10 @@ class Metrics:
                     summary["peak_degree_minutes"] = (
                         summary.get("peak_degree_minutes", 0.0) + exposure
                     )
-            if prev.humidity is not None and prev.humidity > 60:
-                summary["humid_minutes"] = summary.get("humid_minutes", 0.0) + minutes
+            if prev.humidity is not None:
+                summary.setdefault("humid_minutes", 0.0)
+                if prev.humidity > 60:
+                    summary["humid_minutes"] += minutes
             if event:
                 phase = (
                     "preparation"
@@ -238,12 +240,14 @@ class Metrics:
 
         electric = gas = kwh = therms = 0.0
         unknown_electric = unknown_gas = False
+        electricity_priced = False
         for key, bucket in summary["hours"].items():
             gas += bucket["gas"]
             therms += bucket["therms"]
             kwh += bucket["kwh"]
             amount = electricity_cost(bucket["kwh"], rate(key))
             unknown_electric |= bucket["unknown_electric"] or amount is None
+            electricity_priced |= bool(bucket["kwh"]) and amount is not None
             unknown_gas |= bucket["unknown_gas"]
             electric += amount or 0.0
         actual = {
@@ -274,6 +278,13 @@ class Metrics:
             else kwh,
             "therms": None if unknown_gas else therms,
             "cost": None if unknown_electric or unknown_gas else gas + electric,
+            "known": {
+                "kwh": kwh if kwh else None,
+                "therms": therms if therms else None,
+                "electric": electric if electricity_priced else None,
+                "gas": gas if therms else None,
+                "cost": electric + gas if electricity_priced or therms else None,
+            },
             "quality": "Incomplete estimates"
             if unknown_electric or unknown_gas
             else "Estimated use · provisional combined electricity and estimated state gas tax",

@@ -427,6 +427,8 @@ class Manager:
         if self.closed:
             return
         self.refresh()
+        if self.weather_failed and now.minute % 5 == 0:
+            await self.refresh_weather(now)
         self.schedule_gas(now)
         self.schedule_realtime(now)
         if now - self.last_flush >= 15 * MINUTE:
