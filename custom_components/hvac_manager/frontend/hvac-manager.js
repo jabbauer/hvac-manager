@@ -458,7 +458,7 @@ function dayPanel(view,container) {
         add("Expected",sample(d.expected),"¢",2);
         add("Day-ahead",d.quotes.get(h)*100,"¢",2);
       } else {
-        for(const g of graphs) for(const s of g.series) add(`${g.title.split(" ·")[0]} ${s.label.toLowerCase()}`,sample(s.rows),g.title.split(" · ")[1]);
+        for(const g of graphs) for(const s of g.series) add(`${g.title.split(" ·")[0]} ${s.label.toLowerCase()}`,sample(s.rows),g.title.startsWith("Rain ") ? " mm in prior hour" : g.title.startsWith("Wind ") ? " mph" : g.title.split(" · ")[1]);
       }
       if(items.length===1) items.push("No data for this hour");
       container.querySelector(".readout").innerHTML=items.map(v=>`<span>${escape(v)}</span>`).join("");
