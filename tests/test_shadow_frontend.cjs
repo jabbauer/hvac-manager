@@ -32,6 +32,8 @@ for (const name of ["hvac-manager-panel", "hvac-manager-card"]) {
     element.data = {
       actual: {now, thermostat: {mode: "heat", action: "idle", modes: []}, quality: {}},
       mode: "shadow", status: "Monitoring", forecast: [], peaks: [], history: [], model: {errors: {}},
+      heating_backfill: {"2032-01-01": {minutes: 60, kwh: 0.4, therms: 0.5, cost: 123.45}},
+      heating_backfill_unallocated: 2,
       totals: {}, rates: {gas: [], gas_future: []}, commissioning: {}, learning: {preferences: {}, changes: []},
     };
     const render = (fields) => {
@@ -40,7 +42,9 @@ for (const name of ["hvac-manager-panel", "hvac-manager-card"]) {
       return nodes.get("#data").innerHTML;
     };
 
-    assert.match(render({result, economic_valid: true}), /Estimated savings<\/dt><dd>\$0\.09/);
+    const initial = render({result, economic_valid: true});
+    assert.doesNotMatch(initial, /Reconstructed heating costs|123\.45|source intervals/);
+    assert.match(initial, /Estimated savings<\/dt><dd>\$0\.09/);
     const priceLoss = render({result: {...result, comparison: {...result.comparison,
       candidates: result.comparison.candidates.map(row => ({...row, cost: null, savings: null}))}},
     economic_valid: false, suppression_reason: "Savings withdrawn after changes to electricity prices."});

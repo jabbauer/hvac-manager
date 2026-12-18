@@ -599,8 +599,8 @@ class HVACManagerView extends HTMLElement {
 
   render() {
     const {actual, mode, status, fault, forecast, peaks, plan, model, totals, rates, presence,
-      commissioning, learning, stage_recovery: stageRecovery, heating_backfill: backfill,
-      providers, heating_backfill_unallocated: unallocated, shadow_recovery: shadow, shadow_experiments: experiments,
+      commissioning, learning, stage_recovery: stageRecovery,
+      providers, shadow_recovery: shadow, shadow_experiments: experiments,
       manual_off: manualOff} = this.data;
     const now = ms(actual.now);
     const ac = actual.thermostat;
@@ -656,10 +656,6 @@ class HVACManagerView extends HTMLElement {
       return [`Stage ${stage} observed warming`,
         `${fixed(stats.median_rise_per_hour)} °F/h median · ${stats.windows} ${stats.windows === 1 ? "window" : "windows"} · ${outdoors} °F outdoors`];
     });
-    const backfillRows = Object.entries(backfill ?? {}).sort(([a], [b]) => b.localeCompare(a))
-      .map(([day, row]) => [row.through?.slice(11, 16) !== "00:00" && row.through ?
-        `${day} through ${row.through.slice(11, 16)}` : day,
-        `${fixed(row.minutes)} min · ${fixed(row.kwh, 2)} kWh · ${fixed(row.therms, 2)} therms · ${money(row.cost)}`]);
     this.shadowRoot.querySelector("#data").innerHTML = `
       ${fault ? `<div class="banner fault" role="alert">${escape(fault)}</div>` : ""}
       ${active ? `<div class="banner" role="alert">Mandatory peak · temperature protection is suspended during
@@ -720,9 +716,6 @@ class HVACManagerView extends HTMLElement {
         <p class="muted">Hypothetical schedules and model estimates</p>
         <dl>${list(shadowRecoveryRows(shadow))}</dl></section>` : ""}
       ${experiments ? `<section><h2>Shadow validation</h2><dl>${list(experimentRows(experiments))}</dl></section>` : ""}
-      ${backfillRows.length ? `<section><h2>Reconstructed heating costs</h2><dl>${list(backfillRows)}</dl>
-        <p class="muted">Historical heating estimates. Each total covers the reconstructed runtime for that date.${unallocated ?
-          ` ${fixed(unallocated, 0)} source intervals include coverage that could not be allocated.` : ""}</p></section>` : ""}
       </div>`;
     this.renderCharts(chartData(this.data));
     this.shadowRoot.querySelector("#details").innerHTML = `
