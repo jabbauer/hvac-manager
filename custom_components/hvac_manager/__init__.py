@@ -1,15 +1,18 @@
 """HVAC Manager config-entry lifecycle."""
 
+from datetime import UTC, datetime
+
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 
-from .api import register
-from .const import ASSET, ASSET_MODULE, DOMAIN
+from .api import apply_return_controls, register
+from .const import ASSET, ASSET_MODULE, DEFAULTS, DOMAIN, POLICY
 from .coordinator import Manager
 from .nicor import DOCUMENTS
+from .return_learning_ha import return_learning_store
 from .storage import Records
 
 PLATFORMS = ("sensor", "select")
@@ -53,6 +56,35 @@ async def async_setup_entry(hass, entry):
 
 
 async def _reload(hass, entry):
+    manager = entry.runtime_data
+    previous = manager.configured_settings
+    updated = {**DEFAULTS, **POLICY, **entry.data, **entry.options}
+    old_learning = previous.get("return_learning", {})
+    new_learning = updated.get("return_learning", {})
+    control_fields = {"mode", "enabled", "approvals", "approval_bindings"}
+    if (
+        old_learning != new_learning
+        and {
+            key: value
+            for key, value in previous.items()
+            if key not in ("_disabled_roles", "return_learning")
+        }
+        == {key: value for key, value in updated.items() if key != "return_learning"}
+        and {
+            key: value
+            for key, value in old_learning.items()
+            if key not in control_fields
+        }
+        == {
+            key: value
+            for key, value in new_learning.items()
+            if key not in control_fields
+        }
+    ):
+        previous["return_learning"] = new_learning
+        manager.settings["return_learning"] = new_learning
+        apply_return_controls(manager, new_learning, datetime.now(UTC))
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
@@ -68,6 +100,7 @@ async def async_unload_entry(hass, entry):
 async def async_remove_entry(hass, entry):
     await Records(hass, entry.entry_id).remove()
     await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.rates").async_remove()
+    await return_learning_store(hass, entry.entry_id).async_remove()
     for issue in (
         "masked_price",
         "peak_source",

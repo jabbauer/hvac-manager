@@ -82,15 +82,30 @@ def advance(
     cooling=0.0,
     conservative=False,
     solar=0.0,
+    *,
+    thermal=None,
+    thermal_offset=0.0,
+    thermal_error=None,
 ):
     features = thermal_features(
         state.air, state.slow, outdoor, small, large, cooling, solar
     )
-    change = linear(model.thermal, features)
+    change = (
+        linear(model.thermal if thermal is None else thermal, features) + thermal_offset
+    )
     if conservative:
         if small or large:
             change = (
-                max(0.0, change - model.errors.get("heat", 0.15) * 4)
+                max(
+                    0.0,
+                    change
+                    - (
+                        model.errors.get("heat", 0.15)
+                        if thermal_error is None
+                        else thermal_error
+                    )
+                    * 4,
+                )
                 if change > 0
                 else change
             )
@@ -247,7 +262,74 @@ def train(model, observations):
     )
 
 
-def stage_label(delta, elapsed, settings):
+def native_staging(settings):
+    native = settings.get("ecobee_thresholds") or {}
+    return native if "staging_rule" in native or "reverse_staging" in native else None
+
+
+def opening_stage_transition(native, stage, previous, delta, elapsed):
+    """Resolve an existing call only on a projected crossing of a verified rule."""
+    if not native or previous is None:
+        return stage
+    prior_delta, prior_elapsed = previous
+    gap_known = prior_delta is not None and delta is not None
+    differential = native.get("heat_differential")
+    if (
+        native.get("reverse_staging") == "on"
+        and differential is not None
+        and gap_known
+        and prior_delta > differential >= delta
+    ):
+        return 1
+    threshold = native.get("heat_stage_2_temp_delta")
+    timer = native.get("heat_stage_1_max_runtime")
+    if (
+        native.get("staging_rule") == "temperature"
+        and threshold is not None
+        and gap_known
+        and prior_delta < threshold <= delta
+        or native.get("staging_rule") == "runtime"
+        and timer is not None
+        and prior_elapsed < timer <= elapsed
+    ):
+        return 2
+    return stage
+
+
+def stage_label(delta, elapsed, settings, previous_stage=None):
+    if (native := native_staging(settings)) is not None:
+        mode = native.get("staging_rule")
+        threshold = native.get("heat_stage_2_temp_delta")
+        timer = native.get("heat_stage_1_max_runtime")
+        reverse = native.get("reverse_staging", "unverified")
+        differential = native.get("heat_differential")
+        if previous_stage == 2 and reverse == "off":
+            stage = 2
+        elif mode == "temperature" and threshold is not None:
+            stage = 2 if delta >= threshold else 1
+        elif mode == "runtime" and timer is not None:
+            stage = 2 if elapsed >= timer else 1
+        else:
+            return (
+                "large" if delta >= 2 else "small"
+            ) + " call · stage unverified", None
+        if reverse == "on" and differential is not None:
+            if delta <= differential:
+                stage = 1
+            elif previous_stage == 2:
+                stage = 2
+        if (
+            stage == 1
+            and previous_stage == 2
+            and (reverse == "unverified" or reverse == "on" and differential is None)
+        ):
+            return "small call · stage unverified", None
+        return (
+            "large call · inferred stage 2"
+            if stage == 2
+            else "small call · inferred stage 1",
+            stage,
+        )
     threshold = settings.get("stage_delta")
     timer = settings.get("stage_minutes")
     if (
@@ -260,7 +342,7 @@ def stage_label(delta, elapsed, settings):
     if threshold is not None and timer is not None:
         return "small call · inferred stage 1", 1
     return (
-        "large" if delta >= (threshold or 2.0) else "small"
+        "large" if delta >= (2.0 if threshold is None else threshold) else "small"
     ) + " call · stage unverified", None
 
 

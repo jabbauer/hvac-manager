@@ -36,6 +36,7 @@ set_ready_by:
           unit_of_measurement: "°F"
     time:
       required: true
+      example: "2032-01-09T17:30:00-06:00"
       selector:
         text:
 resume:

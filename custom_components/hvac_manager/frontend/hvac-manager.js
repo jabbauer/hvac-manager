@@ -3,6 +3,120 @@ const chicago = new Intl.DateTimeFormat("en-US", {
 });
 const labelTime = (value) => value ? chicago.format(new Date(value)) : "Unavailable";
 const fixed = (value, places = 1) => value == null ? "Unavailable" : Number(value).toFixed(places);
+const shadowStatuses = {
+  occupied: "Home or guest detected", pending_vacancy: "Confirming vacancy",
+  unknown_return: "Return time unavailable", missed_return: "Missed return · occupied comfort",
+  unavailable: "Required data unavailable", constrained: "Blocked by an existing constraint",
+  pending_search: "Evaluating recovery schedules", frozen: "Evidence uncertain · last proposal held",
+  partial_search: "Partial search", evaluated: "Comparison complete",
+};
+const readable = value => value?.replaceAll("_", " ");
+
+function shadowRecoveryRows(shadow) {
+  const result = shadow.result;
+  const comparison = result?.comparison;
+  const selected = comparison?.candidates?.find(row => row.name === comparison.chosen);
+  const reference = comparison?.candidates?.find(row => row.name === "reference");
+  const schedule = result?.selected;
+  const deadline = shadow.deadline;
+  const verified = (value) => value ? "Verified in simulation" : "Outside tolerance or unverified";
+  const pair = (rows, format) => rows?.map(format).join(" / ") ?? "Unavailable";
+  const temperature = value => value == null ? "Unavailable" : `${fixed(value)} °F`;
+  const rows = [
+    ["Status", comparison?.disposition === "staging_unverified" ? "Staging sensitivity unresolved" :
+      shadow.status === "frozen" && !result ? "Evidence uncertain · proposal unavailable" :
+      shadowStatuses[shadow.status] ?? readable(shadow.status)],
+    ["Occupancy evidence", [shadow.presence?.quality, shadow.presence?.reason].filter(Boolean).join(" · ")],
+    ["Effective deadline", deadline ? `${labelTime(deadline.time)} · ${deadline.source}` : "Unavailable"],
+    ...(deadline?.adjustment ? [["Clock adjustment", deadline.adjustment]] : []),
+    ...(shadow.earlier_arrivals?.length ? [["Earlier scheduled arrivals", shadow.earlier_arrivals.map(row => labelTime(row.time)).join(", ")]] : []),
+    ["Occupied / away targets", pair([shadow.occupied_target, shadow.away_target], temperature)],
+    ...(shadow.constraints?.length ? [["Constraints", shadow.constraints.map(readable).join(", ")]] : []),
+    ["Input provenance", [shadow.provenance?.weather?.provenance, shadow.provenance?.weather?.reason,
+      shadow.provenance?.stage_source?.reason, shadow.provenance?.retail, shadow.provenance?.gas].filter(Boolean).join(" · ") || "Unavailable"],
+  ];
+  if (!comparison) {
+    if (shadow.suppression_reason) rows.push(["Estimated savings", shadow.suppression_reason]);
+    return rows;
+  }
+  if (comparison.disposition === "staging_unverified") return rows.concat([
+    ["Recovery decision", "Occupied reference retained"],
+    ["Proposal and savings", shadow.suppression_reason || "Staging sensitivity is unresolved."],
+  ]);
+  return rows.concat([
+    ["Proposed strategy", schedule ? `${schedule.strategy} · ${temperature(schedule.setback)} setback` : "Occupied baseline"],
+    ["Proposed recovery start", schedule ? labelTime(schedule.start) : "Occupied baseline"],
+    ["Nominal / conservative arrival", pair(selected?.arrival_temperatures, temperature)],
+    ["Nominal / conservative ETA", pair(selected?.eta, labelTime)],
+    ["Deadline plus 15 minutes · nominal / conservative", pair(selected ?
+      [selected.nominal_ready, selected.conservative_ready] : null, verified)],
+    ["Terminal air / mass difference", pair(selected ? [selected.terminal_air, selected.terminal_slow] : null, temperature)],
+    ["Conservative terminal air / mass difference", pair(selected ?
+      [selected.conservative_terminal_air, selected.conservative_terminal_slow] : null, temperature)],
+    ["Common comparison through", labelTime(comparison.horizon)],
+    ["Predicted stage runtime", Object.entries(selected?.stage_minutes ?? {}).map(
+      ([stage, value]) => `${stage} · ${fixed(value, 0)} min`).join(", ") || "Unavailable"],
+    ...(selected?.stage_cost_range ? [["Cost range during unverified stages", pair(selected.stage_cost_range, money)]] : []),
+    ["Electricity / gas", pair(selected?.energy ?
+      [selected.energy.electric_cost, selected.energy.gas_cost] : null, money)],
+    ["Reference / proposed estimated expenditure", pair([reference?.cost, selected?.cost], money)],
+    ["Estimated savings", shadow.economic_valid !== false && selected?.savings != null && schedule ? money(selected.savings) :
+      shadow.suppression_reason || selected?.reasons?.map(readable).join(", ") || (schedule ? "Comparison unavailable" :
+        comparison.partial ? "No savings verified in the evaluated schedules" : "No lower-cost comparable schedule")],
+    ["Search", `${comparison.evaluated ?? 0} / ${comparison.eligible ?? 0} schedules evaluated · ${comparison.partial ? "partial" : "complete"}`],
+  ]);
+}
+
+function experimentRows({calibration, prices, staging, risk}) {
+  const status = row => [row?.status, row?.reason].filter(Boolean).map(readable).join(" · ") || "Unavailable";
+  const rows = [
+    ["Stage calibration", [status(calibration), calibration?.approach].filter(Boolean).join(" · ")],
+    ["Recorded heating calls", calibration?.recorded_calls ?? 0],
+    ["Independent training calls · Stage 1 / Stage 2", [1, 2].map(stage => calibration?.training_calls?.[stage] ?? 0).join(" / ")],
+    ["Learned prices", status(prices)],
+    ["Price evidence", `${prices?.hours ?? 0} hourly records · ${prices?.held_out_days ?? 0} held-out days · ${prices?.replayed_days ?? 0} simulated days`],
+    ["Scenario risk", status(risk)],
+  ];
+  if (calibration?.verified_calls) rows.splice(2, 0, ["Verified recorded calls · Stage 1 / Stage 2",
+    [1, 2].map(stage => calibration.verified_calls[stage] ?? 0).join(" / ")]);
+  if (calibration?.applicability) rows.push(["Applicable indoor–outdoor gap", `${calibration.applicability.map(gap => fixed(gap)).join(" to ")} °F`]);
+  for (const [stage, state] of Object.entries(calibration?.stage_status ?? {})) {
+    const calls = calibration.holdout_stage_calls?.[stage];
+    rows.push([`Stage ${stage} eligibility`, [readable(state), calls != null ? `${calls} eligible holdout calls` : null].filter(Boolean).join(" · ")]);
+  }
+  for (const [approach, cohorts] of Object.entries(calibration?.validation ?? {})) {
+    for (const stage of [1, 2]) {
+      const score = cohorts[stage];
+      if (score) rows.push([`${readable(approach)} · Stage ${stage}`,
+        `${score.calls} calls · MAE ${fixed(score.mae, 2)} °F · bias ${fixed(score.bias, 2)} °F · ${fixed(score.coverage * 100, 0)}% conservative coverage · ${score.deadline_misses} deadline misses`]);
+    }
+  }
+  if (prices?.mae) {
+    const methods = ["decay", "day_ahead", "learned"];
+    rows.push(["Forecast MAE · decay / day-ahead / learned", methods.map(method => `${fixed(prices.mae[method] * 100, 2)} ¢/kWh`).join(" / ")]);
+    if (prices.realized_cost) rows.push(["Replayed cost · decay / day-ahead / learned",
+      methods.map(method => money(prices.realized_cost[method])).join(" / ")]);
+  }
+  if (staging?.status !== "inactive" && staging) {
+    rows.push(["Staging sensitivity", status(staging)]);
+    for (const trial of staging.outcomes ?? []) {
+      if (!trial.rule) continue;
+      const choice = trial.chosen === "reference" ? "Occupied reference" : trial.chosen;
+      rows.push([`${readable(trial.rule)} · reverse ${trial.reverse ?? "unverified"}`,
+        [trial.partial ? "Incomplete" : choice, trial.readiness_changed ? "Deadline readiness changed" : null].filter(Boolean).join(" · ")]);
+    }
+  }
+  if (risk?.requested) rows.push(["Scenario support", `${risk.completed} / ${risk.requested} common scenarios · ${risk.blocks} aligned residual blocks`]);
+  if (risk?.holdout_start != null) rows.push(["Scenario holdout begins", `${labelTime(ms(risk.holdout_start))} Chicago`]);
+  for (const [name, score] of Object.entries(risk?.candidates ?? {})) {
+    const candidate = name === "reference" ? "Occupied reference" : name;
+    const success = score.successes != null ? ` (${score.successes} / ${risk.completed})` : "";
+    rows.push([`${name === risk.selected ? "Selected · " : ""}${candidate}`, `Nominal ${money(score.nominal_cost)} · mean ${money(score.mean_cost)} · worst decile ${money(score.worst_decile_cost)} · downside ${money(score.downside)} · risk score ${money(score.risk_score)} · ${fixed(score.success * 100, 0)}% success${success}`]);
+    if (score.success_95) rows.push([`${candidate} · 95% success interval`, score.success_95.map(value => `${fixed(value * 100, 0)}%`).join(" to ")]);
+  }
+  return rows;
+}
+
 const money = (value) => value == null ? "Unavailable" : new Intl.NumberFormat("en-US", {
   style: "currency", currency: "USD",
 }).format(value);
@@ -13,6 +127,101 @@ const ms = (value) => typeof value === "number" ? value * 1000 : Date.parse(valu
 const list = (entries) => entries.map(([key, value]) =>
   `<dt>${escape(key)}</dt><dd>${escape(value)}</dd>`).join("");
 const series = (rows, time, value) => rows.map((row) => [ms(row[time]), row[value]]);
+
+const returnModes = {off: "Off", observe: "Observe", suggest: "Suggest"};
+const weekdays = {mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday",
+  fri: "Friday", sat: "Saturday", sun: "Sunday"};
+const returnReasons = {
+  awaiting_fresh_report: "Waiting for a fresh phone report",
+  fresh_home: "Fresh home report",
+  fresh_away: "Fresh away report",
+  unchanged_at_work: "Unchanged at work",
+  tracker_report_stale: "Phone report exceeds the configured age limit",
+  work_exception_expired: "Work observation exceeded 12 hours",
+  resident_unavailable: "Resident presence is unavailable",
+  shared_tracker: "Shared phone cannot be attributed to this resident",
+  insufficient_dates: "Fewer than eight qualifying return dates",
+  low_effective_sample: "Evidence is concentrated in a few dates",
+  insufficient_recent_dates: "Fewer than two qualifying dates in the past 35 days",
+  unresolved_coverage: "Unresolved observations could skew the estimate",
+  long_absence_weight: "Too many similar absences extended past 36 hours",
+  wide_window: "The return window exceeds 150 minutes",
+  schedule_shift: "The most recent returns changed by more than an hour",
+  deadline_elapsed: "The proposed ready-by time already passed",
+  horizon_elapsed: "The absence exceeded the 36-hour planner window",
+  insufficient_baseline: "No paired baseline outcomes",
+  insufficient_returns: "Fewer than six prospective returns",
+  low_coverage: "Fewer than 70% of prospective returns had a forecast",
+  insufficient_gain: "Prospective loss improved by less than 10%",
+  thermal_evidence_missing: "Paired thermal evidence is incomplete",
+  arrival_discomfort: "The learned policy increased simulated discomfort",
+};
+const returnReason = (value) => returnReasons[value] ?? readable(value);
+
+function returnLearningHtml(status, message, busy, openResidents) {
+  if (!status && !message) return "";
+  if (!status) return `<p role="status">${escape(message)}</p>`;
+  const button = (action, label, fields = {}, disabled = false) =>
+    `<button type="button" data-action="return_learning" data-command="${action}" ${Object.entries(fields)
+      .map(([key, value]) => `data-${key}="${escape(value)}"`).join(" ")}${busy || disabled ? " disabled" : ""}>${escape(label)}</button>`;
+  const residentHtml = (row) => {
+    const forecast = row.forecast;
+    const day = weekdays[row.weekday];
+    const accuracy = row.validation?.[row.weekday];
+    const schedule = Object.entries(row.schedule ?? {}).map(([weekday, time]) => {
+      const fields = {resident: row.resident, weekday};
+      const approval = row.approvals?.includes(weekday) ?
+        button("ignore", `Ignore ${weekdays[weekday]}`, fields) :
+        status.mode === "suggest" && row.validation?.[weekday]?.eligible ?
+          button("approve", `Approve ${weekdays[weekday]} in Shadow`, fields) : "";
+      return `<tr><td>${weekdays[weekday]}</td><td>${time ? escape(time.slice(0, 5)) : "No saved time"}</td>
+        <td>${approval}</td></tr>`;
+    });
+    const rows = [
+      ["Evidence", returnReason(row.evidence)],
+      ["Observed / provisional / rejected / eligible", [row.observed, row.provisional, row.rejected, row.eligible].join(" / ")],
+      ["Last observation", labelTime(row.last_observation)],
+      ...(forecast?.q50 ? [
+        ["Typical return", labelTime(forecast.q50)],
+        ["Empirical Q10–Q90 window", `${labelTime(forecast.q10)} – ${labelTime(forecast.q90)}`],
+      ] : []),
+      ...(row.rejected ? [["Interrupted observations", Object.entries(row.rejected_reasons ?? {})
+        .map(([reason, count]) => `${returnReason(reason)} (${count})`).join(" · ")]] : []),
+      ...(day ? [[`Saved schedule · ${day}`, row.fixed_deadline ? labelTime(row.fixed_deadline) : "No saved time"]] : []),
+      ["Proposed ready by", forecast?.deadline ? labelTime(forecast.deadline) :
+        forecast?.reason ? returnReason(forecast.reason) : "Awaiting a confirmed absence"],
+      ...(forecast ? [
+        ["Forecast evidence", `${forecast.dates} dates · ±${forecast.cohort_minutes ?? 0} min departure cohort · ${forecast.unresolved_dates} unresolved`],
+        ...(forecast.dst_adjustments?.length ? [["Clock adjustment", forecast.dst_adjustments.join(" · ")]] : []),
+      ] : []),
+      ...(accuracy ? [
+        ["Prospective coverage", `${accuracy.samples} returns · ${fixed(accuracy.coverage * 100, 0)}% with a forecast`],
+        ...(accuracy.loss == null ? [] : [["Mean timing loss · learned / baseline",
+          `${fixed(accuracy.loss)} / ${fixed(accuracy.baseline_loss)}`]]),
+        ...(accuracy.mae == null ? [] : [["Mean absolute timing error · learned / baseline",
+          `${fixed(accuracy.mae)} / ${fixed(accuracy.baseline_mae)} min`]]),
+        ["Shadow validation", accuracy.eligible ? "Eligible for approval" : returnReason(accuracy.reason)],
+      ] : []),
+    ];
+    return `<div class="return-resident"><h3>${escape(row.name ?? "Stored resident")}</h3><dl>${list(rows)}</dl>
+      ${schedule.length ? `<details data-resident="${escape(row.resident)}"${openResidents.has(row.resident) ? " open" : ""}>
+        <summary>Weekly schedule and approvals</summary><div class="scroll"><table>
+        <thead><tr><th>Day</th><th>Saved time (Chicago)</th><th>Approval</th></tr></thead>
+        <tbody>${schedule.join("")}</tbody></table></div></details>` : ""}
+      ${button("forget", "Forget resident history", {resident: row.resident})}</div>`;
+  };
+  return `<section><h2>Return learning</h2>
+    <p>${escape(returnModes[status.mode])} · ${status.enabled ? "Collecting local observations" : "Collection paused"}</p>
+    <p class="muted">${status.can_observe ? "Approved times can advance a saved deadline or fill a blank day in Shadow."
+      : "Choose residents in the integration’s Return learning options to start observation."}</p>
+    ${button("mode", "Observe", {mode: "observe"}, !status.can_observe || status.mode === "observe")}
+    ${button("mode", "Suggest", {mode: "suggest"}, !status.can_observe || status.mode === "suggest")}
+    ${button("pause", "Pause", {}, status.mode === "off")}
+    ${button("replay", "Preview Recorder history", {}, !status.enabled || status.replayed)}
+    ${status.residents.length ? button("reset", "Reset all return history") : ""}
+    ${status.residents.map(residentHtml).join("")}
+    <p role="status">${escape(message)}</p></section>`;
+}
 
 const styles = `
   :host { display:block; color:var(--primary-text-color,#222); }
@@ -37,6 +246,7 @@ const styles = `
   button { cursor:pointer; margin:4px 4px 4px 0; }
   button:disabled { cursor:default; opacity:.55; }
   .message { min-height:1.2em; margin-top:8px; }
+  .return-resident { border-top:1px solid var(--divider-color,#ccc); padding-top:12px; margin-top:12px; }
   plotly-graph { display:block; min-width:0; }
   .chart-key { font-size:.85rem; margin-bottom:12px; }
 `;
@@ -180,7 +390,7 @@ class HVACManagerView extends HTMLElement {
     this.attachShadow({mode: "open"});
     this.shadowRoot.innerHTML = `<style>${styles}</style><main><h1>HVAC Manager</h1>
       <div id="data" aria-live="off">Connecting to Home Assistant…</div>
-      <div id="charts"></div><div id="details"></div>
+      <div id="return-learning"></div><div id="charts"></div><div id="details"></div>
       <div id="actions"></div><p class="message" role="status"></p></main>`;
     this.shadowRoot.addEventListener("submit", (event) => this.submit(event));
     this.shadowRoot.addEventListener("click", (event) => this.click(event));
@@ -193,9 +403,23 @@ class HVACManagerView extends HTMLElement {
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.connected = false;
+    this.returnStatus = null;
+    this.returnMessage = "";
+    this.returnUpdateAt = null;
+    this.returnBusy = false;
   }
 
-  set hass(value) { this.ha = value; this.connect(); }
+  set hass(value) {
+    if (this.ha?.user?.is_admin && !value?.user?.is_admin) {
+      this.returnStatus = null;
+      this.returnMessage = "";
+      this.returnUpdateAt = null;
+      this.returnBusy = false;
+      this.renderReturnLearning();
+    }
+    this.ha = value;
+    this.connect();
+  }
   set panel(value) { this.entryId = value?.config?.entry_id; }
   setConfig(config) {
     this.entryId = config.entry_id;
@@ -222,6 +446,10 @@ class HVACManagerView extends HTMLElement {
           this.data = null;
           this.formKey = null;
           this.shadowRoot.querySelector("#data").textContent = "HVAC Manager is temporarily unavailable.";
+          this.returnStatus = null;
+          this.returnUpdateAt = null;
+          this.returnBusy = false;
+          this.renderReturnLearning();
           this.clearCharts();
           this.shadowRoot.querySelector("#details").replaceChildren();
           this.shadowRoot.querySelector("#actions").replaceChildren();
@@ -229,6 +457,9 @@ class HVACManagerView extends HTMLElement {
         }
         this.data = data;
         this.render();
+        if (this.ha.user?.is_admin && (!this.returnUpdateAt || Date.now() - this.returnUpdateAt >= 60000)) {
+          this.requestReturnLearning("status");
+        }
       }, msg);
       if ((this.generation || 0) !== generation) unsubscribe();
       else this.unsubscribe = unsubscribe;
@@ -248,6 +479,40 @@ class HVACManagerView extends HTMLElement {
     } catch (error) {
       feedback.textContent = error.message;
     }
+  }
+
+  renderReturnLearning() {
+    const container = this.shadowRoot.querySelector("#return-learning");
+    const openResidents = new Set(Array.from(container.querySelectorAll?.("details[open]") ?? [],
+      (details) => details.dataset.resident));
+    container.innerHTML = returnLearningHtml(
+      this.returnStatus, this.returnMessage ?? "", this.returnBusy, openResidents);
+  }
+
+  async requestReturnLearning(action, options = {}) {
+    if (!this.data || !this.ha?.user?.is_admin || !this.ha.callWS || this.returnBusy) return;
+    const request = this.returnRequest = (this.returnRequest ?? 0) + 1;
+    const generation = this.generation;
+    const entry = this.data.entry_id;
+    const current = () => request === this.returnRequest && generation === this.generation &&
+      this.ha?.user?.is_admin && this.data?.entry_id === entry;
+    this.returnUpdateAt = Date.now();
+    if (action !== "status") {
+      this.returnBusy = true;
+      this.returnMessage = action === "replay" ? "Reading Recorder history…" : "Saving…";
+      this.renderReturnLearning();
+    }
+    try {
+      const result = await this.ha.callWS({type: "hvac_manager/return_learning", entry_id: entry, action, ...options});
+      if (!current()) return;
+      this.returnStatus = result;
+      this.returnMessage = action === "status" ? "" : action === "replay" ? "Recorder preview added." : "Saved.";
+    } catch (error) {
+      if (!current()) return;
+      this.returnMessage = error.message;
+    }
+    this.returnBusy = false;
+    this.renderReturnLearning();
   }
 
   submit(event) {
@@ -270,7 +535,15 @@ class HVACManagerView extends HTMLElement {
     const button = event.composedPath().find((node) => node instanceof HTMLButtonElement && node.dataset.action);
     if (!button) return;
     const {action, id} = button.dataset;
-    if (action === "release_peak") {
+    if (action === "return_learning") {
+      const {command, mode, resident, weekday} = button.dataset;
+      if (["forget", "reset"].includes(command) &&
+          !window.confirm(command === "forget" ? "Forget this resident’s return history and approvals?"
+            : "Reset all return history and approvals?")) return;
+      this.requestReturnLearning(command, {
+        ...(mode ? {mode} : {}), ...(resident ? {resident} : {}), ...(weekday ? {weekday} : {}),
+      });
+    } else if (action === "release_peak") {
       if (window.confirm("Release this mandatory peak interval for its remaining time?")) {
         this.service(action, {event_id: id});
       }
@@ -325,8 +598,9 @@ class HVACManagerView extends HTMLElement {
   }
 
   render() {
-    const {actual, mode, status, fault, forecast, peaks, plan, model, totals, rates,
+    const {actual, mode, status, fault, forecast, peaks, plan, model, totals, rates, presence,
       commissioning, learning, stage_recovery: stageRecovery, heating_backfill: backfill,
+      providers, heating_backfill_unallocated: unallocated, shadow_recovery: shadow, shadow_experiments: experiments,
       manual_off: manualOff} = this.data;
     const now = ms(actual.now);
     const ac = actual.thermostat;
@@ -361,6 +635,17 @@ class HVACManagerView extends HTMLElement {
     const upcoming = steps[0];
     const priced = (key, format) => totals[key] == null && totals.known?.[key] != null ?
       `${format(totals.known[key])} (partial)` : format(totals[key]);
+    const coverageRows = [["electric", "Electricity", "kWh"], ["gas", "Gas", "therms"]]
+      .flatMap(([fuel, name, unit]) => {
+        const coverage = totals.coverage?.[fuel];
+        if (!coverage) return [];
+        return [
+          ...(coverage.unpriced_energy > 0 ? [[`${name} without a rate`,
+            `${fixed(coverage.unpriced_energy, 3)} ${unit}`]] : []),
+          ...(coverage.unknown_minutes > 0 ? [[`${name} with unknown usage`,
+            `${fixed(coverage.unknown_minutes)} min`]] : []),
+        ];
+      });
     const plannedCost = (amount) => manualOff ? "Manual Off" : money(amount);
     const readiness = actual.ready ? plan?.readiness ?? "Awaiting plan" : "No Ready by request";
     const recoveryRows = [1, 2].map((stage) => {
@@ -384,6 +669,9 @@ class HVACManagerView extends HTMLElement {
         A planned peak is predicted to exceed the 65–86 °F outer range.</div>` : ""}
       <div class="grid"><section><h2>Thermostat</h2><dl>${list([
         ["Controller", mode + " · " + status], ["Actual mode / action", `${ac.mode} / ${ac.action ?? "unavailable"}`],
+        ...(presence && presence.state !== "disabled" ? [
+          ["Household presence (observation only)", `${presence.state} · ${presence.reason}`],
+        ] : []),
         ["Indoor", `${fixed(actual.indoor)} °F · ${fixed(actual.humidity)} % RH`],
         ["Target", ac.target != null ? `${fixed(ac.target)} °F` :
           ac.low != null && ac.high != null ? `${fixed(ac.low)}–${fixed(ac.high)} °F` : "Unavailable"],
@@ -399,6 +687,10 @@ class HVACManagerView extends HTMLElement {
         ["Electricity at configured rates", `${priced("electric", money)} / ${plannedCost(electricity)}`],
         ["Furnace gas", `${priced("gas", money)} / ${plannedCost(gas)}`],
         ["Observed-action estimate", `${priced("kwh", v => fixed(v,2) + " kWh")} · ${priced("therms", v => fixed(v,2) + " therms")}`],
+        ...coverageRows,
+        ...(totals.assumed_blower_power_minutes > 0 ? [
+          ["Blower run-on", `${fixed(totals.assumed_blower_power_minutes)} min · estimated power`],
+        ] : []),
         ["Marginal gas", rates.gas_price == null ? "Unavailable" : money(rates.gas_price) + "/therm"],
         ["Price tier", actual.tier],
         ["Current / expected hourly price", [rates.current_running,rates.current_expected]
@@ -419,10 +711,18 @@ class HVACManagerView extends HTMLElement {
         ["Observed above 60% RH", fixed(totals.humid_minutes) + " min"],
         ["Observed action time", Object.entries(totals.minutes ?? {}).map(([k,v]) => k+" "+fixed(v)+" min").join(", ") || "Unavailable"],
         ["Heating stage time", Object.entries(totals.stages ?? {}).map(([k,v]) => k+" "+fixed(v)+" min").join(", ") || "Unavailable"],
+        ...(totals.estimated_stage1_minutes > 0 ? [
+          ["Stage 1 time estimated at startup", fixed(totals.estimated_stage1_minutes) + " min"],
+        ] : []),
         ...recoveryRows,
       ])}</dl></section>
+      ${shadow && shadow.status !== "disabled" ? `<section><h2>Shadow recovery</h2>
+        <p class="muted">Hypothetical schedules and model estimates</p>
+        <dl>${list(shadowRecoveryRows(shadow))}</dl></section>` : ""}
+      ${experiments ? `<section><h2>Shadow validation</h2><dl>${list(experimentRows(experiments))}</dl></section>` : ""}
       ${backfillRows.length ? `<section><h2>Reconstructed heating costs</h2><dl>${list(backfillRows)}</dl>
-        <p class="muted">Historical heating estimates. Each total covers the imported runtime for that date.</p></section>` : ""}
+        <p class="muted">Historical heating estimates. Each total covers the reconstructed runtime for that date.${unallocated ?
+          ` ${fixed(unallocated, 0)} source intervals include coverage that could not be allocated.` : ""}</p></section>` : ""}
       </div>`;
     this.renderCharts(chartData(this.data));
     this.shadowRoot.querySelector("#details").innerHTML = `
@@ -431,6 +731,12 @@ class HVACManagerView extends HTMLElement {
           ${Object.entries(phases).map(([name,value]) => escape(name) + " " + money(value)).join(" · ")}</p>`).join("")}
         ${commissioning.peak_verified ? "" : "<p>Verify provider reports and resolve any upstream cap that can suppress a later billing hour before enabling peak control.</p>"}
       </section><section><h2>Input quality</h2><dl>${list(Object.entries(actual.quality))}</dl>
+      ${Object.keys(providers ?? {}).length ? `<h3>Selected providers</h3><dl>${list(Object.entries(providers).map(
+        ([key, row]) => [({thermostat: "Control", stage_source: "Heating stage", weather: "Hourly weather", pjm: "PJM", comed: "ComEd"})[key] ?? key,
+          [row.state, row.provenance, row.reason, row.age_seconds == null ? null : `${fixed(row.age_seconds / 60, 0)} min since HA report`,
+            row.upstream_age_seconds == null ? null : `${fixed(row.upstream_age_seconds / 60, 0)} min since provider update`,
+            row.limitation].filter(Boolean).join(" · ")]
+      ))}</dl>` : ""}
       ${commissioning.masked_price ? "<p>Raw supply is missing for a combined price slot. Repair the upstream template.</p>" : ""}
       ${commissioning.run_on_verified ? "" : "<p>Provisional ten-minute peak stop lead.</p>"}
       </section></div>

@@ -5,6 +5,13 @@ from zoneinfo import ZoneInfo
 DOMAIN = "hvac_manager"
 CHICAGO = ZoneInfo("America/Chicago")
 MODES = ("disabled", "shadow", "automatic")
+PROVIDER_PLATFORMS = {
+    "thermostat": frozenset({"homekit_controller"}),
+    "stage_source": frozenset({"ecobee"}),
+    "weather": frozenset({"weatherflow", "weatherflow_cloud"}),
+    "pjm": frozenset({"pjm"}),
+    "comed": frozenset({"pjm"}),
+}
 DEFAULTS = {
     "thermostat": "climate.thermostat",
     "indoor": "sensor.thermostat_current_temperature",
@@ -57,12 +64,15 @@ POLICY = {
     "pjm_hour_ending": True,
     "comed_hour_ending": False,
 }
-EQUIPMENT = (
+EQUIPMENT_RATINGS = (
     "ac_kw",
     "heat1_kw",
     "heat2_kw",
     "heat1_btuh",
     "heat2_btuh",
+)
+EQUIPMENT = (
+    *EQUIPMENT_RATINGS,
     "stage_delta",
     "stage_minutes",
     "run_on_minutes",
@@ -71,5 +81,5 @@ EQUIPMENT = (
     "deadband",
 )
 ASSET = "/hvac_manager_assets/hvac-manager.js"
-ASSET_MODULE = f"{ASSET}?v=0.1.5"
+ASSET_MODULE = f"{ASSET}?v=0.3.0"
 SIGNAL_SNAPSHOT = f"{DOMAIN}_snapshot"

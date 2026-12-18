@@ -52,6 +52,14 @@ class Ready:
 
 
 @dataclass(frozen=True)
+class ReturnDeadline:
+    time: datetime
+    source: str
+    occurrence: str | None = None
+    adjustment: str | None = None
+
+
+@dataclass(frozen=True)
 class ForecastSlot:
     start: datetime
     end: datetime
@@ -158,3 +166,4 @@ class ControlState:
     pending: Command | None = None
     fault: str | None = None
     learned_version: int = 0
+    shadow_return: dict = field(default_factory=dict)

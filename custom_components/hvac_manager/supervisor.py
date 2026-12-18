@@ -10,7 +10,7 @@ from .inputs import (
     boolean,
     hour,
     is_pjm_v231,
-    number,
+    pjm_activation_budget,
     timestamp,
 )
 from .types import Demand, Hold, Peak
@@ -22,20 +22,40 @@ def peak_declarations(now, sources, lead, *, hour_ending=(), report_times=None):
         return ()
     declarations = []
     for name, data, fresh in sources:
-        if not fresh:
+        if not fresh or not isinstance(data, dict):
             continue
         v231 = is_pjm_v231(data)
+        if data.get("integration_version") == "2.3.1" and not v231:
+            continue
+        if any(
+            key in data and data[key] is not None and timestamp(data[key]) is None
+            for key in (
+                "active_interval_start",
+                "actual_activation_time",
+                "predicted_peak_time",
+                "locked_peak_time",
+            )
+        ):
+            continue
         start = hour(now)
         decision_report = next(
             (stamp for key in PEAK_SUCCESS if (stamp := timestamp(data.get(key)))), None
         )
         active_stamp = timestamp(data.get("active_interval_start")) or decision_report
         if v231:
+            _, budget_issue = pjm_activation_budget(data, now)
+            if budget_issue:
+                # Applies to new predictions and active declarations. The
+                # supervisor retains previously latched protection separately.
+                continue
             active_stamp = active_stamp or (report_times or {}).get(name)
             activation = timestamp(data.get("actual_activation_time"))
-            cap = number(data.get("max_daily_curtailment_minutes"))
             window = data.get("forecast_window") or {}
+            if not isinstance(window, dict):
+                continue
             begin, end = timestamp(window.get("start")), timestamp(window.get("end"))
+            if window and (begin is None or end is None or begin >= end):
+                continue
             lock = (
                 data.get("locked_peak_time")
                 if boolean(data.get("prediction_time_locked"))
@@ -44,15 +64,18 @@ def peak_declarations(now, sources, lead, *, hour_ending=(), report_times=None):
             decision_time = timestamp(lock or data.get("predicted_peak_time"))
             same_hour = activation and hour(activation) == start
             current_decision = decision_time and hour(decision_time) == start
+            explicit_hour = timestamp(data.get("active_interval_start"))
             committed = begin and end and begin <= now < end
+            new_decision = (
+                explicit_hour is not None
+                and hour(explicit_hour) == start
+                or decision_report is not None
+                and hour(decision_report) == start
+                and (current_decision or committed)
+            )
             # The provider can re-report cached state on error. A new hour needs
             # a decision attributable to that hour within the activation budget.
-            if (
-                not activation
-                or not cap
-                or not activation <= now < activation + cap * MINUTE
-                or not (same_hour or current_decision or committed)
-            ):
+            if not activation or not (same_hour or new_decision):
                 active_stamp = None
         if boolean(data.get("peak_hour_active")) and (
             (active_stamp is not None and hour(active_stamp) == start)
@@ -85,6 +108,12 @@ def peak_declarations(now, sources, lead, *, hour_ending=(), report_times=None):
             )
             if stamp is None:
                 continue
+            if v231 and not decision_report:
+                report = (report_times or {}).get(name)
+                if report is None or report.astimezone(CHICAGO).date() != local.date():
+                    continue
+                if stamp < now and active_stamp is None:
+                    continue
             # PJM Sensor 2.3.1 uses local occurrence times and hour starts.
             ending = not v231 and (
                 name in hour_ending or boolean(data.get("hour_ending"))

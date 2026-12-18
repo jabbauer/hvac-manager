@@ -1,15 +1,19 @@
 """Input subscriptions, bounded workers, and control scheduling."""
 
 import asyncio
+import logging
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from json import dumps
 from random import randint
+from threading import Event
 
 from aiohttp import ClientError
 from homeassistant.components.weather import DOMAIN as WEATHER
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -23,17 +27,25 @@ from homeassistant.helpers.storage import Store
 from pypdf.errors import PyPdfError
 
 from .actuator import Actuator, commanded_echo
-from .const import CHICAGO, DEFAULTS, DOMAIN, POLICY, SIGNAL_SNAPSHOT
+from .comparison import required_horizon
+from .const import CHICAGO, DEFAULTS, DOMAIN, EQUIPMENT, POLICY, SIGNAL_SNAPSHOT
+from .ecobee import ecobee_entity, equipment_settings, imported_thresholds, peak_run_on
 from .inputs import (
     HOUR,
     MINUTE,
     PEAK_HEARTBEAT,
     attrs,
     boolean,
+    current_weather_slot,
+    freshness,
     hour,
+    number,
     read_snapshot,
     reported,
+    selected_weather_slots,
     timestamp,
+    weather_quality,
+    weather_slot_usable,
     weather_slots,
 )
 from .learning import Learning
@@ -52,8 +64,19 @@ from .nicor import (
     select_rates,
 )
 from .planner import plan as build_plan
+from .presence import Presence, ReturnPolicy
+from .providers import provider_status, supports
 from .rates import Prices, PriceTier, day_ahead, dollars, publication_slots
-from .storage import Records, append_decision, save_store
+from .recovery import (
+    changed_recovery_coverage,
+    search_recovery,
+    thermostat_target,
+    without_recovery_costs,
+)
+from .return_learning_ha import ReturnLearning
+from .return_validation import ReturnValidation
+from .shadow_experiments import ShadowEvidence
+from .storage import Records, append_decision, peak_from, save_store
 from .supervisor import (
     Conditions,
     external_change,
@@ -64,13 +87,44 @@ from .supervisor import (
     usable_peaks,
     window,
 )
+from .types import Demand, Ready
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class Manager:
     def __init__(self, hass, entry):
         self.hass = hass
         self.entry = entry
-        self.settings = {**DEFAULTS, **POLICY, **entry.data, **entry.options}
+        self.configured_settings = {**DEFAULTS, **POLICY, **entry.data, **entry.options}
+        self.configured_settings["_disabled_roles"] = tuple(
+            key
+            for key in entry.data.keys() | entry.options.keys()
+            if not self.configured_settings.get(key)
+        )
+        self.ecobee = ecobee_entity(hass, self.configured_settings)
+        self.ecobee_import = imported_thresholds(hass, self.ecobee)
+        self.settings = equipment_settings(
+            self.configured_settings, self.ecobee, self.ecobee_import
+        )
+        self.presence = Presence(self.settings.get("presence"))
+        self.returns = ReturnPolicy(self.settings.get("presence"))
+        self.return_learning = ReturnLearning(
+            hass,
+            entry.entry_id,
+            self.settings.get("return_learning"),
+            self.settings.get("presence"),
+        )
+        self.return_validation = ReturnValidation(self)
+        self.presence_entities = ()
+        self.presence_unsub = []
+        self.shadow = {}
+        self.shadow_revision = 0
+        self.shadow_key = self.shadow_safety = None
+        self.shadow_request = self.shadow_cancel = self.next_shadow = None
+        self.shadow_observed = None
+        self.shadow_evidence = ((), (), ())
+        self.shadow_experiment_key = None
         self.listeners = set()
         self.unsub = []
         self.closed = False
@@ -128,10 +182,41 @@ class Manager:
 
     async def start(self):
         self.control = await self.records.load()
+        try:
+            await self.return_learning.start(datetime.now(UTC))
+            self.return_learning.refresh(datetime.now(UTC))
+        except (OSError, TypeError, ValueError, KeyError):
+            self.return_learning.disable()
+            _LOGGER.exception("Unable to initialize resident return observation")
         self.model = Model(**self.records.history.get("model", {}))
         self.learning = Learning(self.records.history.get("learning"))
         self.learning_saved_version = self.learning.version
         self.metrics = Metrics(self.records.history)
+        self.experiments = ShadowEvidence(
+            self.records.history,
+            (
+                self.settings.get(key)
+                for key in (
+                    "thermostat",
+                    "indoor",
+                    "stage_source",
+                    "weather",
+                    "day_ahead",
+                    "running",
+                )
+            ),
+        )
+        self.recovery_events = {
+            peak.id: peak
+            for peak in (
+                *(
+                    peak_from(row)
+                    for row in self.records.history.get("accounting_events", ())
+                ),
+                *self.control.peaks,
+            )
+            if peak.id not in self.control.released
+        }
         self.last_flush = datetime.now(UTC)
         self.fit_at = self.next_fit(self.last_flush)
         self.actuator = Actuator(
@@ -174,6 +259,13 @@ class Manager:
         self.prices.history = {
             timestamp(k): tuple(v) for k, v in saved.get("history", {}).items()
         }
+        self.prices.supply_components = {
+            timestamp(k): v
+            for k, v in saved.get("supply_components", {}).items()
+            if timestamp(k) is not None
+        }
+        self.metrics.reconcile_supply_corrections(self.prices)
+        self.metrics.compact_history(self.last_flush, self.prices)
         entities = [self.settings[key] for key in DEFAULTS if self.settings[key]]
         self.unsub.extend(
             (
@@ -195,6 +287,315 @@ class Manager:
     @callback
     def changed(self, event):
         self.refresh()
+
+    @callback
+    def presence_changed(self, event):
+        if self.closed or self.snapshot is None:
+            return
+        now = datetime.now(UTC)
+        self.refresh_presence(now)
+        if self.control.mode == "shadow":
+            previous = dumps(self.control.shadow_return, sort_keys=True)
+            self.update_shadow(replace(self.snapshot, now=now))
+            if previous != dumps(self.control.shadow_return, sort_keys=True):
+                self.entry.async_create_background_task(
+                    self.hass,
+                    self.save_control(),
+                    "Persist Shadow return occurrence",
+                    eager_start=False,
+                )
+        self.publish()
+
+    @callback
+    def refresh_presence(self, now):
+        entities = self.presence.entities(self.hass.states)
+        if entities != self.presence_entities:
+            for unsubscribe in self.presence_unsub:
+                unsubscribe()
+            self.presence_entities = entities
+            self.presence_unsub = (
+                [
+                    subscribe(self.hass, entities, self.presence_changed)
+                    for subscribe in (
+                        async_track_state_change_event,
+                        async_track_state_report_event,
+                    )
+                ]
+                if entities
+                else []
+            )
+        self.presence.update(self.hass.states, now)
+
+    @callback
+    def recovery_evidence(self, snap):
+        """Record simulation values and usable coverage, independent of report timestamps."""
+        cap = min(snap.now + 36 * HOUR, required_horizon(snap) + 6 * HOUR)
+        slots = {slot.start: slot for slot in snap.forecasts}
+        weather, electricity = [], []
+        stamp = hour(snap.now)
+        # Include the last potentially usable hour even when sampled exactly on
+        # the hour. An otherwise identical report a second later is immaterial.
+        while stamp <= hour(cap):
+            slot = slots.get(stamp)
+            weather.append(
+                (
+                    stamp,
+                    (slot.temperature, slot.humidity)
+                    if weather_slot_usable(slot, snap.now)
+                    else None,
+                )
+            )
+            electricity.append(
+                (
+                    stamp,
+                    (
+                        slot.price,
+                        slot.da,
+                        slot.price_quality in ("day-ahead", "revised day-ahead"),
+                    )
+                    if slot
+                    else (None, None, False),
+                )
+            )
+            stamp += HOUR
+        day = snap.now.astimezone(CHICAGO).date()
+        gas = []
+        while day <= cap.astimezone(CHICAGO).date():
+            gas.append((day, self.gas_rate(day)))
+            day += timedelta(days=1)
+        return tuple(weather), tuple(electricity), tuple(gas)
+
+    @callback
+    def update_shadow(self, snap):
+        self.shadow_observed = snap
+        ctl = self.control
+        explicit = (
+            ctl.ready if ctl.ready and snap.now < ctl.ready.time + 15 * MINUTE else None
+        )
+        learned = snap.ready if ctl.ready is None else None
+        validation = getattr(self, "return_validation", None)
+        if ctl.mode == "shadow":
+            predictions = validation.proposals(snap.now) if validation else ()
+            deadline, conflicts, missed = self.returns.update(
+                self.presence,
+                snap.now,
+                ctl.shadow_return,
+                explicit,
+                learned,
+                predictions,
+            )
+        else:
+            deadline, conflicts, missed = None, (), False
+        presence = self.presence.decision
+        bounds = window(snap, self.settings, self.learning.boundary(snap))
+        targets = self.returns.config.get("targets", {})
+        mode = ctl.intended_mode
+        occupied = targets.get(f"{mode}_occupied")
+        away = targets.get(f"{mode}_away")
+        if explicit and explicit.mode == mode:
+            occupied = explicit.target
+        if occupied is not None:
+            occupied = thermostat_target(occupied, snap.thermostat, bounds)
+        if away is not None:
+            away = thermostat_target(away, snap.thermostat, bounds)
+        constraints = []
+        if ctl.manual_off:
+            constraints.append("manual_off")
+        if ctl.fault:
+            constraints.append("control_fault")
+        if self.conditions.paused or any(door is not False for door in snap.doors):
+            constraints.append("door_protection")
+        if deadline:
+            end = deadline.time + 15 * MINUTE
+            if explicit and explicit.mode != mode:
+                constraints.append("explicit_mode_conflict")
+            if explicit and snap.now >= deadline.time:
+                constraints.append("explicit_comfort_window")
+            if any(p.protect_from < end and deadline.time < p.end for p in snap.peaks):
+                constraints.append("peak_at_deadline")
+            if ctl.hold and deadline.time < ctl.hold.end:
+                constraints.append("hold_at_deadline")
+        weather_ok = snap.quality.get("weather", "").startswith("available")
+        eligible = (
+            ctl.mode == "shadow"
+            and self.returns.enabled
+            and presence.state == "away"
+            and deadline
+            and deadline.source in ("explicit", "scheduled", "predicted")
+            and occupied is not None
+            and away is not None
+            and (away <= occupied if mode == "heat" else away >= occupied)
+            and mode in ("heat", "cool")
+            and not constraints
+            and weather_ok
+            and snap.indoor is not None
+            and snap.thermostat.mode != "unavailable"
+        )
+        status = (
+            "disabled"
+            if ctl.mode != "shadow" or not self.returns.enabled
+            else "missed_return"
+            if missed
+            else "occupied"
+            if presence.state == "occupied"
+            else "constrained"
+            if constraints
+            else "unavailable"
+            if not weather_ok
+            or snap.indoor is None
+            or snap.thermostat.mode == "unavailable"
+            else "frozen"
+            if presence.state == "frozen"
+            else "pending_vacancy"
+            if presence.state != "away"
+            else "unknown_return"
+            if not deadline or deadline.source == "learned"
+            else "pending_search"
+            if eligible
+            else "unavailable"
+        )
+        actual = snap.thermostat
+        safety = (
+            validation.revision()
+            if validation and deadline and deadline.source == "predicted"
+            else None,
+            deadline,
+            conflicts,
+            ctl.hold,
+            ctl.manual_off,
+            ctl.fault,
+            mode,
+            tuple(constraints),
+            tuple(
+                (peak.id, peak.start, peak.end, peak.protect_from)
+                for peak in snap.peaks
+            ),
+            weather_ok,
+            snap.quality.get("Heating stage"),
+            actual.action,
+            actual.heating_stage,
+            actual.mode,
+            actual.target,
+            actual.low,
+            actual.high,
+            actual.step,
+            actual.minimum,
+            actual.maximum,
+            actual.modes,
+            self.conditions.mode_since,
+            self.metrics.action_since,
+            self.metrics.last_cooling_end,
+            bounds,
+            occupied,
+            away,
+            snap.indoor,
+            snap.humidity,
+            self.metrics.slow,
+            snap.humid,
+            self.model,
+            self.returns.signature,
+            tuple(
+                self.settings.get(key)
+                for key in (*EQUIPMENT, "separation", "stage_source")
+            ),
+            tuple(sorted((self.settings.get("ecobee_thresholds") or {}).items())),
+        )
+        shadow_snap = (
+            replace(snap, ready=Ready(occupied, deadline.time, mode))
+            if (eligible or status == "frozen") and deadline and occupied is not None
+            else snap
+        )
+        evidence = (
+            self.recovery_evidence(shadow_snap)
+            if eligible or status == "frozen"
+            else ((), (), ())
+        )
+        experiments = getattr(self, "experiments", None)
+        experimental_revision = (
+            experiments.revision_key()
+            if experiments is not None and (eligible or status == "frozen")
+            else None
+        )
+        key = (status, presence, safety, evidence, experimental_revision)
+        refresh_due = bool(
+            eligible and (self.next_shadow is None or snap.now >= self.next_shadow)
+        )
+        if key == self.shadow_key and not refresh_due:
+            return
+        previous, suppression = None, None
+        if status == "frozen":
+            previous = self.shadow.get("result")
+            suppression = self.shadow.get("suppression_reason")
+            if previous is None:
+                suppression = (
+                    suppression or "Waiting for confirmed vacancy before recalculating."
+                )
+            elif safety != self.shadow_safety:
+                previous = None
+                suppression = (
+                    "Comparison withdrawn after indoor or equipment conditions changed."
+                )
+            else:
+                changes = changed_recovery_coverage(
+                    self.shadow_evidence,
+                    evidence,
+                    snap.now,
+                    previous.comparison.horizon,
+                )
+                if "weather coverage" in changes:
+                    previous = None
+                    suppression = (
+                        f"Comparison withdrawn after changes to {', '.join(changes)}."
+                    )
+                elif changes:
+                    previous = without_recovery_costs(previous)
+                    suppression = (
+                        f"Savings withdrawn after changes to {', '.join(changes)}."
+                    )
+                elif experimental_revision != getattr(
+                    self, "shadow_experiment_key", None
+                ):
+                    validation = getattr(previous, "validation", None) or {}
+                    if any(
+                        validation.get(name, {}).get("status") == "active"
+                        for name in ("prices", "risk")
+                    ):
+                        previous = without_recovery_costs(previous)
+                        suppression = "Savings withdrawn after Shadow price or scenario evidence changed."
+        elif status == "unavailable" and presence.state == "frozen" and not weather_ok:
+            suppression = "Comparison withdrawn because the selected weather forecast is unavailable."
+        self.shadow_key, self.shadow_safety = key, safety
+        self.shadow_evidence = evidence
+        self.shadow_experiment_key = experimental_revision
+        self.shadow_revision += 1
+        if self.shadow_cancel is not None:
+            self.shadow_cancel.set()
+        self.shadow_request = None
+        self.shadow = {
+            "status": status,
+            "presence": presence,
+            "deadline": deadline,
+            "earlier_arrivals": conflicts,
+            "occupied_target": occupied,
+            "away_target": away,
+            "constraints": tuple(constraints),
+            "result": previous,
+            "suppression_reason": suppression,
+            "revision": self.shadow_revision,
+        }
+        if eligible:
+            self.next_shadow = snap.now + 5 * MINUTE
+            self.shadow_cancel = Event()
+            self.shadow_request = (
+                self.shadow_revision,
+                shadow_snap,
+                tuple(bounds),
+                Demand(mode, occupied),
+                away,
+                dict(evidence[2]),
+                self.shadow_cancel,
+            )
+            self.request_plan()
 
     @callback
     def reported(self, event):
@@ -290,6 +691,8 @@ class Manager:
 
     @callback
     def request_plan(self):
+        if validation := getattr(self, "return_validation", None):
+            validation.preempt()
         self.plan_again = True
         if self.worker is None and not self.closed:
             self.worker = self.entry.async_create_background_task(
@@ -303,32 +706,86 @@ class Manager:
         try:
             while self.plan_again and not self.closed:
                 self.plan_again = False
+                shadow_request = self.shadow_request
+                self.shadow_request = None
                 snapshot = self.snapshot
+                sampled_now = (
+                    shadow_request[1].now
+                    if shadow_request is not None
+                    else snapshot.now
+                )
                 model = self.model
                 settings = {
                     **self.settings,
                     "mode_since": self.conditions.mode_since,
                     "manual_off": self.control.manual_off,
-                    "action_minutes": (snapshot.now - self.metrics.action_since)
-                    / MINUTE
+                    "last_cooling_end": self.metrics.last_cooling_end,
+                    "action_minutes": (sampled_now - self.metrics.action_since) / MINUTE
                     if self.metrics.action_since
                     else 0.0,
                 }
                 if self.metrics.slow is not None:
                     settings["slow_temperature"] = self.metrics.slow
-                day = snapshot.now.astimezone(CHICAGO).date()
-                gas = {}
-                for offset in (-1, 0, 1, 2):
-                    selected = day + timedelta(days=offset)
-                    value = marginal(
-                        select_rates(
-                            selected,
-                            self.gas_versions,
-                            settings.get("gas_overrides", ()),
-                            self.gas_failures,
-                        )
+                if shadow_request is not None:
+                    revision, snap, bounds, occupied, away, gas, cancellation = (
+                        shadow_request
                     )
-                    gas[selected] = float(value) if value is not None else None
+                    experiments = getattr(self, "experiments", None)
+                    if experiments is not None:
+                        settings["_shadow_evidence"] = experiments.capture()
+                    result = await self.hass.async_add_executor_job(
+                        search_recovery,
+                        snap,
+                        model,
+                        settings,
+                        gas,
+                        bounds,
+                        occupied,
+                        away,
+                        cancellation,
+                    )
+                    if (
+                        not self.closed
+                        and revision == self.shadow_revision
+                        and self.control.mode == "shadow"
+                    ):
+                        current = max(
+                            (self.shadow_observed, self.snapshot),
+                            key=lambda sample: sample.now,
+                        )
+                        self.update_shadow(
+                            replace(current, now=max(current.now, datetime.now(UTC)))
+                        )
+                    if (
+                        not self.closed
+                        and revision == self.shadow_revision
+                        and not cancellation.is_set()
+                        and self.control.mode == "shadow"
+                    ):
+                        status = (
+                            "partial_search"
+                            if result.comparison.partial
+                            else "unavailable"
+                            if result.comparison.disposition == "unverified"
+                            else "evaluated"
+                        )
+                        self.shadow = {
+                            **self.shadow,
+                            "status": status,
+                            "result": result,
+                        }
+                        if experiments is not None:
+                            experiments.remember(result.replay)
+                        self.publish()
+                    if not self.closed and (
+                        self.plan is None
+                        or self.plan.revision != self.snapshot.revision
+                    ):
+                        self.plan_again = True
+                    continue
+                day = snapshot.now.astimezone(CHICAGO).date()
+                days = (day + timedelta(days=offset) for offset in (-1, 0, 1, 2))
+                gas = {selected: self.gas_rate(selected) for selected in days}
                 result = await self.hass.async_add_executor_job(
                     build_plan,
                     snapshot,
@@ -407,6 +864,8 @@ class Manager:
             self.learning.version,
             self.metrics.sample_at,
             tuple(self.gas_rows),
+            self.presence.decision,
+            self.shadow,
         )
         if payload != self.last_publication_payload:
             self.last_publication_payload = payload
@@ -474,6 +933,7 @@ class Manager:
 
     async def save_history(self):
         async with self.history_lock:
+            self.metrics.compact_history(datetime.now(UTC), self.prices)
             version = self.learning.version
             self.records.history["learning"] = self.learning.view()
             self.records.history["model"] = asdict(self.model)
@@ -485,8 +945,11 @@ class Manager:
             await self.save_history()
 
     def gas_for(self, when):
+        return self.gas_rate(when.astimezone(CHICAGO).date())
+
+    def gas_rate(self, day):
         rows = select_rates(
-            when.astimezone(CHICAGO).date(),
+            day,
             self.gas_versions,
             self.settings.get("gas_overrides", ()),
             self.gas_failures,
@@ -554,6 +1017,10 @@ class Manager:
                 "history": {
                     key.isoformat(): value for key, value in self.prices.history.items()
                 },
+                "supply_components": {
+                    key.isoformat(): value
+                    for key, value in self.prices.supply_components.items()
+                },
             },
         )
 
@@ -610,6 +1077,12 @@ class Manager:
         from homeassistant.exceptions import HomeAssistantError
 
         try:
+            state = self.hass.states.get(entity)
+            registry = entity_registry.async_get(self.hass)
+            if not supports("weather", registry.async_get(entity), state):
+                raise ValueError(
+                    "selected WeatherFlow entity or hourly capability unavailable"
+                )
             response = await self.hass.services.async_call(
                 WEATHER,
                 "get_forecasts",
@@ -617,24 +1090,19 @@ class Manager:
                 blocking=True,
                 return_response=True,
             )
-            state = attrs(self.hass.states.get(entity))
-            payload = (response or {}).get(entity, {})
-            issue = timestamp(
-                payload.get("issued_at") or state.get("forecast_issued_at")
-            )
             retrieved = datetime.now(UTC)
-            primary = weather_slots(
-                payload.get("forecast") or (), state, issue, retrieved=retrieved
+            primary = selected_weather_slots(
+                response, entity, self.hass.states.get(entity), retrieved
             )
-            if not any(
-                slot.end > retrieved and slot.temperature is not None
-                for slot in primary
-            ):
-                self.weather_failed = True
-                self.refresh()
-                return
+            state = self.hass.states.get(entity)
+            quality = weather_quality(
+                retrieved, state, current_weather_slot(retrieved, state, primary), False
+            )
+            if not quality.startswith("available"):
+                raise ValueError(quality)
             nws = self.settings.get("nws")
-            if nws:
+            nws_entry = registry.async_get(nws) if nws else None
+            if nws_entry is not None and nws_entry.platform == "nws":
                 try:
                     response = await self.hass.services.async_call(
                         WEATHER,
@@ -643,11 +1111,20 @@ class Manager:
                         blocking=True,
                         return_response=True,
                     )
-                    nws_payload = (response or {}).get(nws, {})
+                    nws_payload = (
+                        response.get(nws) if isinstance(response, dict) else None
+                    )
+                    metadata = (
+                        nws_payload.get("forecast")
+                        if isinstance(nws_payload, dict)
+                        else None
+                    )
                     fallback = {
                         slot.start: slot
                         for slot in weather_slots(
-                            nws_payload.get("forecast", []),
+                            [row for row in metadata if isinstance(row, dict)]
+                            if isinstance(metadata, (list, tuple))
+                            else (),
                             attrs(self.hass.states.get(nws)),
                             None,
                         )
@@ -664,13 +1141,18 @@ class Manager:
                         else slot
                         for slot in primary
                     )
-                except HomeAssistantError:
+                except (HomeAssistantError, TimeoutError):
                     pass
             self.forecast = primary
             self.weather_failed = False
             self.refresh()
-        except HomeAssistantError:
-            self.weather_failed = True
+        except (HomeAssistantError, TimeoutError, ValueError) as err:
+            self.forecast = ()
+            self.weather_failed = (
+                str(err)
+                if isinstance(err, ValueError)
+                else "selected WeatherFlow refresh failed"
+            )
             self.refresh()
         finally:
             self.weather_task = None
@@ -679,6 +1161,25 @@ class Manager:
     def refresh(self):
         if self.closed:
             return
+        selected = ecobee_entity(self.hass, self.configured_settings)
+        automatic = imported_thresholds(self.hass, selected)
+        if selected != self.ecobee or automatic != self.ecobee_import:
+            self.ecobee = selected
+            self.ecobee_import = automatic
+            self.settings = equipment_settings(
+                self.configured_settings, self.ecobee, automatic
+            )
+        self.settings["_stage_unpaired"] = bool(
+            self.settings.get("stage_source") and selected is None
+        )
+        registry = entity_registry.async_get(self.hass)
+        weather = self.settings.get("weather")
+        self.settings["_weather_unavailable"] = bool(
+            weather
+            and not supports(
+                "weather", registry.async_get(weather), self.hass.states.get(weather)
+            )
+        )
         old = self.snapshot
         self.snapshot = read_snapshot(
             self.hass,
@@ -723,27 +1224,12 @@ class Manager:
             else:
                 ir.async_delete_issue(self.hass, DOMAIN, "masked_price")
             self.masked_price = masked
-        correction_rows = attrs(rt_st).get("hourly_supply_corrections") or ()
-        for row in (
-            correction_rows if isinstance(correction_rows, (list, tuple)) else ()
-        ):
-            if not isinstance(row, dict):
-                continue
-            start = timestamp(row.get("interval_start"))
-            if (
-                start is None
-                or start.minute
-                or start.second
-                or not timedelta() < snapshot.now - start <= 30 * 24 * HOUR
-            ):
-                continue
-            if snapshot.now < start + HOUR:
-                continue
-            self.prices.finalize_supply(
-                start,
-                dollars(row.get("configured_combined_cents")),
-                dollars(row.get("matching_supply_cents")),
-                dollars(row.get("final_supply_cents")),
+        corrections = self.prices.ingest_supply_corrections(
+            snapshot.now, attrs(rt_st).get("hourly_supply_corrections")
+        )
+        for start in corrections:
+            self.metrics.preserve_supply_correction(
+                start, self.prices.supply_components[start]
             )
         raw_rows = attrs(state("raw_rt")).get("prices") or ()
         count, pub = publication_slots(
@@ -767,10 +1253,30 @@ class Manager:
         tier = self.tier.update(
             snapshot.now, forecasts[0].price, running is not None, pub, self.settings
         )
-        if any(
-            snapshot.quality[key] not in ("fresh", PEAK_HEARTBEAT)
-            for key in ("pjm", "comed")
-        ):
+        lead = (peak_run_on(self.settings, 8) + 2) * MINUTE
+        sources = []
+        used = set()
+        for key in ("pjm", "comed"):
+            entity = self.settings.get(key)
+            valid = (
+                entity
+                and entity not in used
+                and supports(key, registry.async_get(entity), state(key))
+            )
+            if entity:
+                used.add(entity)
+            if entity and not valid:
+                snapshot.quality[key] = (
+                    "selected PJM Sensor identity or capability unavailable"
+                )
+            sources.append(
+                (
+                    key,
+                    attrs(state(key)),
+                    bool(valid) and snapshot.quality[key] in ("fresh", PEAK_HEARTBEAT),
+                )
+            )
+        if any(self.settings.get(role) and not fresh for role, _, fresh in sources):
             ir.async_create_issue(
                 self.hass,
                 DOMAIN,
@@ -781,15 +1287,17 @@ class Manager:
             )
         else:
             ir.async_delete_issue(self.hass, DOMAIN, "peak_source")
-        lead = (
-            10 * MINUTE
-            if self.settings.get("run_on_minutes") is None
-            else (self.settings["run_on_minutes"] + 2) * MINUTE
+        self.provider_status = provider_status(
+            self.hass, self.settings, snapshot.now, snapshot.quality
         )
-        sources = tuple(
-            (key, attrs(state(key)), snapshot.quality[key] in ("fresh", PEAK_HEARTBEAT))
-            for key in ("pjm", "comed")
-        )
+        for key in ("pjm", "comed"):
+            if (
+                number(attrs(state(key)).get("max_daily_curtailment_minutes"))
+                is not None
+            ):
+                self.provider_status[key]["limitation"] = (
+                    "Provider activation is limited by its daily curtailment cap"
+                )
         declared = peak_declarations(
             snapshot.now,
             sources,
@@ -812,18 +1320,29 @@ class Manager:
         }
         peaks = usable_peaks(self.control, snapshot.now)
         self.schedule_boundary(snapshot.now, peaks)
+        # Accounting keeps the billing hours and providers even when the control
+        # schedule merges adjacent mandatory intervals.
+        billing_peaks = {
+            peak.id: peak
+            for peak in self.control.peaks
+            if peak.id not in self.control.released
+        }
         self.recovery_events = {
             key: peak
             for key, peak in self.recovery_events.items()
-            if peak.protect_from <= snapshot.now
-            or any(item.id == key for item in peaks)
+            if key not in self.control.released
+            and (peak.protect_from <= snapshot.now or key in billing_peaks)
         }
-        self.recovery_events.update({peak.id: peak for peak in peaks})
+        self.recovery_events.update(billing_peaks)
+        accounting_events = tuple(self.recovery_events.values())
         self.recovery_events = {
             key: peak
             for key, peak in self.recovery_events.items()
             if snapshot.now < peak.end + 6 * HOUR
         }
+        self.records.history["accounting_events"] = [
+            asdict(peak) for peak in self.recovery_events.values()
+        ]
         self.conditions.update(snapshot)
         actual = snapshot.thermostat
         previous = self.control.hold
@@ -909,18 +1428,39 @@ class Manager:
                 },
             )
         self.control.learned_version = self.learning.version
+        self.refresh_presence(snapshot.now)
         if self.snapshot.ready is None:
             self.snapshot = replace(
                 self.snapshot, ready=self.learning.ready(self.snapshot)
             )
+        outdoor_fresh = (
+            not self.settings.get("_weather_unavailable")
+            and freshness(snapshot.now, state("weather"), 30) == "fresh"
+        )
         self.metrics.observe(
             self.snapshot,
             self.settings,
             self.prices,
             self.gas_for,
             self.plan,
-            tuple(self.recovery_events.values()),
+            accounting_events,
             window(self.snapshot, self.settings, self.learning.boundary(self.snapshot)),
+            capture_shadow=self.control.mode == "shadow",
+            outdoor_fresh=outdoor_fresh,
+        )
+        self.experiments.observe(
+            self.snapshot,
+            self.model,
+            self.metrics.slow,
+            self.control.mode == "shadow",
+            da,
+            running,
+            self.prices,
+            {
+                stamp: self.prices.history.get(stamp, (None, "unavailable"))
+                for stamp in corrections
+            },
+            outdoor_fresh,
         )
         self.gas_rows = select_rates(
             snapshot.now.astimezone(CHICAGO).date(),
@@ -929,6 +1469,14 @@ class Manager:
             self.gas_failures,
         )
         self.gas_price = marginal(self.gas_rows)
+        if learning := getattr(self, "return_learning", None):
+            try:
+                learning.refresh(self.snapshot.now)
+                if learning.people:
+                    self.return_validation.observe(self.snapshot.now)
+            except (TypeError, ValueError, KeyError):
+                _LOGGER.exception("Unable to refresh resident return observations")
+        self.update_shadow(self.snapshot)
         planning_inputs = (
             forecasts,
             tier,
@@ -948,6 +1496,7 @@ class Manager:
             pub,
             self.control.mode,
             self.settings.get("peak_verified"),
+            self.settings.get("ecobee_thresholds"),
         )
         if (
             self.next_plan is None
@@ -978,6 +1527,15 @@ class Manager:
 
     async def _stop(self):
         self.closed = True
+        learning = getattr(self, "return_learning", None)
+        if learning:
+            self.return_validation.reset()
+            learning.close(datetime.now(UTC))
+        if self.shadow_cancel is not None:
+            self.shadow_cancel.set()
+        for unsubscribe in self.presence_unsub:
+            unsubscribe()
+        self.presence_unsub.clear()
         if self.shutdown_unsub:
             self.shutdown_unsub()
             self.shutdown_unsub = None
@@ -1008,7 +1566,11 @@ class Manager:
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await self.save_control()
+        self.metrics.finish_heating_start()
         self.metrics.stage_recovery.finish()
+        self.metrics.full_calls.finish()
         await self.save_history()
         await self.save_rates()
+        if learning and (learning.seed or learning.replayed):
+            await learning.save()
         self.listeners.clear()

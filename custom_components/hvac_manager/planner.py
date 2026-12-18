@@ -4,16 +4,20 @@ from dataclasses import dataclass, replace
 from time import monotonic
 
 from .const import CHICAGO
-from .inputs import HOUR, MINUTE, hour, weather_slot_usable
+from .ecobee import STAGING_FIELDS, heat_run_on, minimum_on_times, peak_run_on
+from .inputs import HOUR, MINUTE, hour, number, weather_slot_usable
 from .model import (
     Building,
     advance,
     equipment_energy,
     humidity_ratio,
+    native_staging,
+    opening_stage_transition,
     relative_humidity,
     stage_label,
 )
 from .rates import electricity_cost
+from .stage_recovery import WARMUP
 from .supervisor import baseline
 from .types import Demand, Plan, PlanStep
 
@@ -37,7 +41,7 @@ def minutes(delta):
     return delta.total_seconds() / 60
 
 
-def action_for(demand, temp, prior, deadband):
+def action_for(demand, temp, prior, deadband, native=None):
     heat = (
         demand.low
         if demand.mode in ("auto", "heat_cool")
@@ -48,11 +52,26 @@ def action_for(demand, temp, prior, deadband):
         if demand.mode in ("auto", "heat_cool")
         else (demand.target if demand.mode == "cool" else None)
     )
-    if heat is not None and temp < heat + (
+    native = native or {}
+    if "heat_differential" in native:
+        if heat is not None and (
+            temp < heat
+            if prior == "heating"
+            else temp <= heat - native["heat_differential"]
+        ):
+            return "heating", heat - temp
+    elif heat is not None and temp < heat + (
         deadband if prior == "heating" else -deadband
     ):
         return "heating", heat - temp
-    if cool is not None and temp > cool - (
+    if "cool_differential" in native:
+        if cool is not None and (
+            temp > cool
+            if prior == "cooling"
+            else temp >= cool + native["cool_differential"]
+        ):
+            return "cooling", cool - temp
+    elif cool is not None and temp > cool - (
         deadband if prior == "cooling" else -deadband
     ):
         return "cooling", temp - cool
@@ -63,7 +82,22 @@ def readiness_deviation(target, temperature):
     return max(0.0, abs(temperature - target) - 1)
 
 
-def simulate(snap, grid, demands, model, settings, gas, bounds, *, conservative=False):
+def simulate(
+    snap,
+    grid,
+    demands,
+    model,
+    settings,
+    gas,
+    bounds,
+    *,
+    conservative=False,
+    exact_timers=False,
+    opening_stage_evidence=False,
+    recovery_policy=None,
+    prefix_cache=None,
+    prefix_end=None,
+):
     by_hour = {slot.start: slot for slot in snap.forecasts}
     state = Building(
         snap.indoor,
@@ -72,7 +106,54 @@ def simulate(snap, grid, demands, model, settings, gas, bounds, *, conservative=
     )
     action = snap.thermostat.action
     elapsed = settings.get("action_minutes", 0.0)
-    previous_stage = None
+    native = settings.get("ecobee_thresholds") or {}
+    staging = native_staging(settings)
+    calibration = (
+        settings.get("_shadow_calibration") if opening_stage_evidence else None
+    )
+    warmup_minutes = WARMUP / MINUTE
+    thermal_residuals = (
+        settings.get("_shadow_thermal_residuals", {}) if opening_stage_evidence else {}
+    )
+    opening_call = (
+        opening_stage_evidence
+        and action == "heating"
+        and bool(
+            settings.get("stage_source")
+            or staging
+            or snap.thermostat.heating_stage in (1, 2)
+        )
+    )
+    previous_stage = snap.thermostat.heating_stage if staging or opening_call else None
+    if opening_call and previous_stage not in (1, 2):
+        previous_stage = None
+    opening_previous = None
+    if opening_call:
+        # Compare the first hypothetical demand to the actual setpoint that
+        # accompanied the observed call. Dual-setpoint modes use the heat low.
+        actual = snap.thermostat
+        prior_target = number(
+            actual.low
+            if actual.mode in ("auto", "heat_cool")
+            else actual.target
+            if actual.mode == "heat"
+            else None
+        )
+        opening_previous = (
+            prior_target - snap.indoor if prior_target is not None else None,
+            elapsed,
+        )
+    opening_inferred = False
+    unknown_heat_start = (
+        not opening_stage_evidence
+        and staging is not None
+        and action == "heating"
+        and previous_stage is None
+    )
+    minimums = minimum_on_times(settings)
+    compressor_off = native.get("compressor_min_cycle_off_time")
+    last_cooling_end = settings.get("last_cooling_end")
+    run_on = peak_run_on(settings, 8)
     residual_run_on = 0.0
     low, high = bounds
     ordinary = ready_error = peak_error = peak_ordinary = coast = 0.0
@@ -84,34 +165,82 @@ def simulate(snap, grid, demands, model, settings, gas, bounds, *, conservative=
         snap.now if want and readiness_deviation(want.target, state.air) == 0 else None
     )
     ready = None
-    for index, (start, end) in enumerate(zip(grid, grid[1:])):
+    last_demand = None
+    first_index = 0
+    if prefix_cache:
+        first_index = max((i for i in prefix_cache if grid[i] <= prefix_end), default=0)
+        if first_index:
+            (
+                state,
+                action,
+                elapsed,
+                previous_stage,
+                opening_call,
+                opening_previous,
+                opening_inferred,
+                unknown_heat_start,
+                last_cooling_end,
+                residual_run_on,
+                ordinary,
+                ready_error,
+                peak_error,
+                peak_ordinary,
+                coast,
+                changes,
+                prior_steps,
+                equipment_ok,
+                recovery,
+                ready,
+                last_demand,
+            ) = prefix_cache[first_index]
+            steps = list(prior_steps)
+    for index in range(first_index, len(grid) - 1):
+        start, end = grid[index], grid[index + 1]
         demand = demands[index]
+        if recovery_policy is not None:
+            demand = recovery_policy(start, state.air, demand)
         slot = by_hour.get(hour(start))
         if slot is None or slot.temperature is None:
             break
         outdoor, price = slot.temperature, slot.price
+        thermal_offset = (
+            thermal_residuals.get(hour(start), 0.0) if thermal_residuals else 0.0
+        )
         outside_water = humidity_ratio(outdoor, slot.humidity)
-        if index and demand != demands[index - 1]:
+        if last_demand is not None and demand != last_demand:
             changes += 1
+        last_demand = demand
         peak = next((p for p in snap.peaks if p.protect_from <= start < p.end), None)
         after = next((p for p in snap.peaks if p.protect_from > start), None)
         while start < end:
             stop = min(start + 5 * MINUTE, end)
             duration = minutes(stop - start)
             requested, delta = action_for(
-                demand, state.air, action, settings.get("deadband", 0.5)
+                demand,
+                state.air,
+                action,
+                settings.get("deadband", 0.5),
+                native,
             )
+            timer = None
             if demand.mode != "off" and requested != action:
-                limit = (
-                    settings.get("cycle_minutes", 0.0)
-                    if action in ("heating", "cooling")
-                    else (settings.get("off_minutes", 0.0))
-                )
-                if elapsed < limit:
-                    requested = action if action in ("heating", "cooling") else "idle"
+                if elapsed < minimums.get(action, 0):
+                    timer = (minimums[action] - elapsed) * MINUTE
+                    requested = action
+                elif requested == "cooling" and compressor_off is not None:
+                    if (
+                        last_cooling_end is not None
+                        and (start - last_cooling_end).total_seconds() < compressor_off
+                    ):
+                        timer = last_cooling_end + compressor_off * MINUTE / 60 - start
+                        requested = "idle"
+                elif action not in minimums and elapsed < (
+                    settings.get("off_minutes") or 0
+                ):
+                    timer = (settings["off_minutes"] - elapsed) * MINUTE
+                    requested = "idle"
             if requested in ("heating", "cooling") and action != requested and after:
                 cycle = settings.get("cycle_minutes", 0.0)
-                run_on = settings.get("run_on_minutes", 8.0)
                 if start + cycle * MINUTE > after.protect_from or (
                     start + (cycle + run_on) * MINUTE > after.start
                 ):
@@ -120,14 +249,81 @@ def simulate(snap, grid, demands, model, settings, gas, bounds, *, conservative=
                     requested = "idle"
             stage = label = None
             if action == "heating" and requested != "heating":
-                residual_run_on = settings.get("run_on_minutes", 0.0)
+                residual_run_on = heat_run_on(settings)
+                unknown_heat_start = False
+                opening_call = False
+            if action == "cooling" and requested != "cooling":
+                last_cooling_end = start
             if requested != action:
                 elapsed = 0.0
                 changes += 1
             if requested == "heating":
-                label, stage = stage_label(max(0.0, delta), elapsed, settings)
+                target = None
+                if (staging or opening_call) and demand.mode in (
+                    "heat",
+                    "auto",
+                    "heat_cool",
+                ):
+                    target = demand.target if demand.mode == "heat" else demand.low
+                    if target is not None:
+                        delta = target - state.air
+                label, stage = stage_label(
+                    max(0.0, delta),
+                    elapsed,
+                    settings,
+                    previous_stage if action == "heating" else None,
+                )
+                if opening_call:
+                    # A minimum-on interval can continue after the demand
+                    # stops supplying a heat setpoint. That is no gap evidence.
+                    proposed_gap = delta if number(target) is not None else None
+                    stage = opening_stage_transition(
+                        staging, previous_stage, opening_previous, proposed_gap, elapsed
+                    )
+                    opening_previous = proposed_gap, elapsed
+                    opening_inferred |= stage != previous_stage
+                    if stage is None:
+                        label = (
+                            f"{label.split(' ', 1)[0]} call · opening stage unverified"
+                        )
+                    else:
+                        size = "large" if stage == 2 else "small"
+                        provenance = "inferred" if opening_inferred else "observed"
+                        label = f"{size} call · {provenance} stage {stage}"
+                elif stage == 2:
+                    unknown_heat_start = False
+                elif stage == 1 and unknown_heat_start:
+                    label, stage = "small call · stage unverified", None
                 previous_stage = stage
                 residual_run_on = 0.0
+                if exact_timers and stage != 2:
+                    limit = (
+                        staging.get("heat_stage_1_max_runtime")
+                        if staging and staging.get("staging_rule") == "runtime"
+                        else settings.get("stage_minutes")
+                        if staging is None and not opening_call
+                        else None
+                    )
+                    if limit is not None and limit > elapsed:
+                        timer = (
+                            (limit - elapsed) * MINUTE
+                            if timer is None
+                            else min(timer, (limit - elapsed) * MINUTE)
+                        )
+                if (
+                    calibration
+                    and stage in calibration.stages
+                    and elapsed < warmup_minutes
+                ):
+                    remaining = (warmup_minutes - elapsed) * MINUTE
+                    timer = remaining if timer is None else min(timer, remaining)
+            if exact_timers:
+                if timer is not None and timer > 0 * MINUTE:
+                    stop = min(stop, start + timer)
+                tail_ends = start + residual_run_on * MINUTE
+                if tail_ends > start:
+                    stop = min(stop, tail_ends)
+                duration = minutes(stop - start)
             hours = duration / 60
             kwh, therms = equipment_energy(requested, hours, stage, settings)
             if residual_run_on:
@@ -137,6 +333,11 @@ def simulate(snap, grid, demands, model, settings, gas, bounds, *, conservative=
                     "heating", 0.0, previous_stage, settings, tail / 60
                 )
                 kwh = kwh + tail_kwh if None not in (kwh, tail_kwh) else None
+            calibrated = (
+                calibration.heat(stage, state.air, outdoor, elapsed)
+                if calibration and requested == "heating" and (staging or opening_call)
+                else None
+            )
             state = advance(
                 model,
                 state,
@@ -146,17 +347,32 @@ def simulate(snap, grid, demands, model, settings, gas, bounds, *, conservative=
                 float(
                     requested == "heating"
                     and (
-                        (label or "").startswith("small")
-                        or "large" not in model.thermal
+                        stage == 1
+                        if calibrated is not None
+                        else (
+                            (label or "").startswith("small")
+                            or "large" not in model.thermal
+                        )
                     )
                 ),
                 float(
                     requested == "heating"
-                    and "large" in model.thermal
-                    and (label or "").startswith("large")
+                    and (
+                        stage == 2
+                        if calibrated is not None
+                        else (
+                            "large" in model.thermal
+                            and (label or "").startswith("large")
+                        )
+                    )
                 ),
                 float(requested == "cooling"),
                 conservative,
+                thermal=calibrated,
+                thermal_offset=thermal_offset,
+                thermal_error=calibration.baseline.errors.get("heat", 0.15)
+                if calibrated is not None
+                else None,
             )
             rh = relative_humidity(state.air, state.water)
             day = start.astimezone(CHICAGO).date()
@@ -223,6 +439,32 @@ def simulate(snap, grid, demands, model, settings, gas, bounds, *, conservative=
                 )
             )
             start = stop
+        # Prefixes are reusable only within the same grid, trajectory type,
+        # frozen inputs and setback target, before the recovery policy begins.
+        if prefix_cache is not None and end <= prefix_end:
+            prefix_cache[index + 1] = (
+                state,
+                action,
+                elapsed,
+                previous_stage,
+                opening_call,
+                opening_previous,
+                opening_inferred,
+                unknown_heat_start,
+                last_cooling_end,
+                residual_run_on,
+                ordinary,
+                ready_error,
+                peak_error,
+                peak_ordinary,
+                coast,
+                changes,
+                tuple(steps),
+                equipment_ok,
+                recovery,
+                ready,
+                last_demand,
+            )
     total = (
         sum(step.cost for step in steps)
         if steps and all(step.cost is not None for step in steps)
@@ -300,6 +542,27 @@ def schedule_grid(snap, end):
     return sorted(boundaries)
 
 
+def baseline_schedule(snap, grid, settings, occupied):
+    schedule = []
+    for stamp in grid[:-1]:
+        if settings.get("manual_off"):
+            demand = Demand("off", reason="manual off")
+        elif any(p.protect_from <= stamp < p.end for p in snap.peaks):
+            demand = Demand("off", reason="peak")
+        elif snap.hold and stamp < snap.hold.end:
+            demand = Demand(
+                snap.hold.mode,
+                snap.hold.target,
+                snap.hold.low,
+                snap.hold.high,
+                reason="hold",
+            )
+        else:
+            demand = occupied
+        schedule.append(demand)
+    return schedule
+
+
 def plan(snap, model, settings, gas, bounds, deadline=None):
     deadline = monotonic() + 10 if deadline is None else deadline
     now = snap.now
@@ -350,23 +613,7 @@ def plan(snap, model, settings, gas, bounds, deadline=None):
         )
     grid = schedule_grid(snap, end)
     baseline_policy = replace(ordinary, reason="baseline")
-    schedule = []
-    for stamp in grid[:-1]:
-        if settings.get("manual_off"):
-            demand = Demand("off", reason="manual off")
-        elif any(p.protect_from <= stamp < p.end for p in snap.peaks):
-            demand = Demand("off", reason="peak")
-        elif snap.hold and stamp < snap.hold.end:
-            demand = Demand(
-                snap.hold.mode,
-                snap.hold.target,
-                snap.hold.low,
-                snap.hold.high,
-                reason="hold",
-            )
-        else:
-            demand = baseline_policy
-        schedule.append(demand)
+    schedule = baseline_schedule(snap, grid, settings, baseline_policy)
 
     def run(candidate, conservative=False):
         return simulate(
@@ -440,6 +687,17 @@ def plan(snap, model, settings, gas, bounds, deadline=None):
 
     base_tail = None
     winning_comparison = base
+    native = native_staging(settings)
+    if native is None:
+        staging_known = all(
+            settings.get(key) is not None for key in ("stage_delta", "stage_minutes")
+        )
+    else:
+        rule_field = STAGING_FIELDS.get(native.get("staging_rule"))
+        reverse = native.get("reverse_staging")
+        staging_known = rule_field in native and (
+            reverse == "off" or reverse == "on" and "heat_differential" in native
+        )
     if (
         mode in ("heat", "cool")
         and all(door is False for door in snap.doors)
@@ -447,6 +705,7 @@ def plan(snap, model, settings, gas, bounds, deadline=None):
             mode == "heat"
             and (
                 base.cost is None
+                or not staging_known
                 or any(
                     settings.get(key) is None
                     for key in (
@@ -454,8 +713,6 @@ def plan(snap, model, settings, gas, bounds, deadline=None):
                         "heat2_kw",
                         "heat1_btuh",
                         "heat2_btuh",
-                        "stage_delta",
-                        "stage_minutes",
                     )
                 )
             )

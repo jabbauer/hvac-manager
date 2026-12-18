@@ -150,6 +150,9 @@ async def test_real_shutdown_restores_history_and_model(tmp_path, monkeypatch):
         final_write.assert_called_once()
         assert manager.stopped and manager.shutdown_unsub is None
         assert calls == [[], [], []]
+        watermark = manager.metrics.accounted_through
+        assert saved()["accounted_through"] == watermark.isoformat()
+        assert not saved().get("pending_heating")
         await manager.stop()
 
     async with async_test_home_assistant(config_dir=str(tmp_path)) as hass:
@@ -158,6 +161,7 @@ async def test_real_shutdown_restores_history_and_model(tmp_path, monkeypatch):
         )
         recovered = await start(hass, recovered_entry)
         assert recovered.model == trained
+        assert recovered.metrics.accounted_through >= watermark
         assert recovered.records.history["last_fit"] == first_fit
         assert (
             recovered.learning.version == 3
@@ -171,3 +175,4 @@ async def test_real_shutdown_restores_history_and_model(tmp_path, monkeypatch):
         assert recovered.control.mode == "shadow"
         assert await hass.config_entries.async_unload(recovered_entry.entry_id)
         assert recovered.shutdown_unsub is None
+        await hass.async_stop()

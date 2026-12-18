@@ -9,5 +9,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/jabbauer/hvac-manager/issues",
   "requirements": ["numpy==2.3.2", "pypdf==7.1.0"],
-  "version": "0.1.5"
+  "version": "0.3.0"
 }

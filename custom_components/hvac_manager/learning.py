@@ -163,6 +163,7 @@ class Learning:
         return item["boundary"] if item else None
 
     def ready(self, snap):
+        """Return the existing learned preference without changing explicit deadlines."""
         now = snap.now.astimezone(CHICAGO)
         mode, _, _, occupancy, tier = context(snap).split("/")
         matches = []

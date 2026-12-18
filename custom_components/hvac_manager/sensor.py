@@ -73,3 +73,22 @@ class Metric(ManagerEntity, SensorEntity):
         totals = manager.metrics.totals(manager.snapshot.now, manager.prices)
         value = totals.get(self.key)
         return round(value, 4) if value is not None else None
+
+    @property
+    def extra_state_attributes(self):
+        if self.key not in ("cost", "kwh", "therms"):
+            return None
+        manager = self.manager
+        totals = manager.metrics.totals(manager.snapshot.now, manager.prices)
+        attrs = {
+            "accounting_status": totals.get("status"),
+            "quality": totals["quality"],
+        }
+        if "coverage" in totals:
+            attrs["coverage"] = (
+                totals["coverage"]
+                if self.key == "cost"
+                else totals["coverage"]["electric" if self.key == "kwh" else "gas"]
+            )
+            attrs["known_value"] = totals["known"][self.key]
+        return attrs

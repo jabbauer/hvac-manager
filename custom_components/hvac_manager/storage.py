@@ -1,13 +1,31 @@
 """Integration-owned HA Stores and bounded retained data."""
 
 import asyncio
+from copy import deepcopy
 from dataclasses import asdict
+from datetime import timedelta
 
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN
+from .const import CHICAGO, DOMAIN
 from .inputs import timestamp
 from .types import Command, ControlState, Demand, Hold, Peak, Ready
+
+DETAILED_DAYS = 35
+HISTORY_DAYS = 365
+
+
+def local_cutoff(now, days):
+    return (now.astimezone(CHICAGO).date() - timedelta(days=days - 1)).isoformat()
+
+
+def record_observed_span(history, day, start, end):
+    days = history.setdefault("observed_spans", {})
+    spans = days.setdefault(day, [])
+    if spans and spans[-1][1] == start:
+        spans[-1][1] = end
+    else:
+        spans.append([start, end])
 
 
 async def save_store(store, data):
@@ -38,23 +56,22 @@ def control_from(data):
             values[key] = cls(
                 **{k: timestamp(v) if k in dates else v for k, v in record.items()}
             )
-    values["peaks"] = tuple(
-        Peak(
-            **{
-                k: timestamp(v)
-                if k in ("start", "end", "protect_from", "declared")
-                else tuple(v)
-                if k == "sources"
-                else v
-                for k, v in row.items()
-            }
-        )
-        for row in values.get("peaks", ())
-    )
+    values["peaks"] = tuple(peak_from(row) for row in values.get("peaks", ()))
     values["released"] = {
         k: timestamp(v) for k, v in values.get("released", {}).items()
     }
     return ControlState(**values)
+
+
+def peak_from(row):
+    return Peak(
+        row["id"],
+        timestamp(row["start"]),
+        timestamp(row["end"]),
+        timestamp(row["protect_from"]),
+        tuple(row["sources"]),
+        timestamp(row["declared"]),
+    )
 
 
 class Records:
@@ -79,7 +96,7 @@ class Records:
         await save_store(self.critical, asdict(control))
 
     async def save(self):
-        await save_store(self.data, self.history)
+        await save_store(self.data, deepcopy(self.history))
 
     async def remove(self):
         await self.critical.async_remove()

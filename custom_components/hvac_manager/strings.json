@@ -26,6 +26,8 @@
     "error": {
       "entity_missing": "Choose an existing entity.",
       "entity_domain": "Choose an entity of the required domain.",
+      "provider_mismatch": "Choose the configured provider and correct device for this capability.",
+      "provider_capability": "The selected entity does not report this capability.",
       "temperature_unit": "Choose a temperature sensor reporting Fahrenheit or Celsius.",
       "invalid_bounds": "Check the temperature limits, heat/cool separation and price thresholds.",
       "invalid_rate": "Enter a valid decimal rate and effective date."
@@ -42,7 +44,10 @@
           "inputs": "Inputs",
           "policy": "Policy and commissioning",
           "equipment": "Equipment",
-          "tariff": "Dated Nicor override"
+          "tariff": "Dated Nicor override",
+          "presence": "Household presence",
+          "recovery": "Scheduled recovery (Shadow)",
+          "return_learning": "Return learning (Shadow)"
         }
       },
       "inputs": {
@@ -100,6 +105,49 @@
           "deadband": "Thermostat deadband (°F)"
         }
       },
+      "ecobee_equipment": {
+        "title": "Ecobee equipment inputs",
+        "description": "All entries are optional. Blank thresholds use the reported ecobee value when available. You can override a value using Installation Settings → Thresholds.\n\nEcobee reports: compressor off time {compressor_min_cycle_off_time} s, heat dissipation {heat_dissipation_time} s, cool dissipation {cool_dissipation_time} s, heat/cool separation {heat_cool_min_delta} °F. A dash means the value is unavailable.\n\nThe verified maximum run-on covers the whole system and is separate from the thermostat’s dissipation times.",
+        "data": {
+          "ac_kw": "AC electrical input (kW)",
+          "heat1_kw": "Stage 1 total furnace electrical input (kW)",
+          "heat2_kw": "Stage 2 total furnace electrical input (kW)",
+          "heat1_btuh": "Stage 1 gas input (BTU/h)",
+          "heat2_btuh": "Stage 2 gas input (BTU/h)",
+          "run_on_minutes": "Verified maximum run-on (minutes)",
+          "staging_rule": "Active Heat Stage 2 trigger",
+          "heat_stage_2_temp_delta": "Heat Stage 2 Temp Delta (°F)",
+          "heat_stage_1_max_runtime": "Heat Stage 1 Max Runtime (minutes)",
+          "heat_differential": "Heat Differential Temperature (°F)",
+          "cool_differential": "Cool Differential Temperature (°F)",
+          "heat_min_on_time": "Heat Min On Time (minutes)",
+          "compressor_min_on_time": "Compressor Min On Time (minutes)",
+          "compressor_min_cycle_off_time": "Compressor Min Cycle Off Time (seconds)",
+          "heat_dissipation_time": "Heat Dissipation Time (seconds)",
+          "cool_dissipation_time": "Cool Dissipation Time (seconds)",
+          "heat_cool_min_delta": "Heat/Cool Min Delta (°F)",
+          "reverse_staging": "Heat Reverse Staging"
+        }
+      },
+      "presence": {
+        "title": "Household presence",
+        "description": "Guarded mode requires all selected phones away and indoor sensors clear for fifteen continuous minutes. Indoor activity immediately cancels vacancy. Either mode permits either source to establish vacancy.",
+        "data": {
+          "mode": "Presence source",
+          "people": "People to count",
+          "occupancy": "Occupancy sensors",
+          "motion": "Motion sensors that can confirm somebody is home",
+          "guests": "Guests home override",
+          "tracker_age_minutes": "Maximum age of an away phone report (minutes)"
+        }
+      },
+      "presence_devices": {
+        "title": "Device exclusions for {person}",
+        "description": "Exclude any devices whose presence should be ignored by HVAC Manager.",
+        "data": {
+          "excluded": "Devices to ignore"
+        }
+      },
       "tariff": {
         "title": "Dated Nicor override",
         "description": "Use USD per therm, or a fraction for the utility fund tax. Remove an override by selecting its component and effective date.",
@@ -109,14 +157,87 @@
           "rate": "Rate",
           "remove": "Remove this dated override"
         }
+      },
+      "recovery": {
+        "title": "Scheduled recovery (Shadow)",
+        "description": "Compare hypothetical recovery schedules while the controller is in Shadow.",
+        "data": {
+          "enabled": "Enable scheduled comparisons",
+          "heat_occupied": "Occupied heating target (°F)",
+          "heat_away": "Away heating target (°F)",
+          "cool_occupied": "Occupied cooling target (°F)",
+          "cool_away": "Away cooling target (°F)"
+        }
+      },
+      "return_schedule": {
+        "title": "Return times for {resident}",
+        "description": "Enter local America/Chicago return times. Leave a day empty to skip it.",
+        "data": {
+          "mon": "Monday",
+          "tue": "Tuesday",
+          "wed": "Wednesday",
+          "thu": "Thursday",
+          "fri": "Friday",
+          "sat": "Saturday",
+          "sun": "Sunday"
+        }
+      },
+      "return_learning": {
+        "title": "Return learning (Shadow)",
+        "description": "Choose residents already selected under Household presence. Observe builds a local return history. Suggest also enables day-by-day approval of validated deadlines in the HVAC Manager panel. A confirmed work zone entry can bridge up to 12 hours between phone reports for learning.",
+        "data": {
+          "mode": "Return learning mode",
+          "people": "Residents to observe",
+          "work_zones": "Work zones with long stays"
+        }
       }
     },
     "error": {
       "entity_missing": "Choose an existing entity.",
       "entity_domain": "Choose an entity of the required domain.",
+      "provider_mismatch": "Choose the configured provider and correct device for this capability.",
+      "provider_capability": "The selected entity does not report this capability.",
       "temperature_unit": "Choose a temperature sensor reporting Fahrenheit or Celsius.",
       "invalid_bounds": "Check the temperature limits, heat/cool separation and price thresholds.",
-      "invalid_rate": "Enter a valid decimal rate and effective date."
+      "invalid_rate": "Enter a valid decimal rate and effective date.",
+      "presence_people": "Select at least one person for phone presence.",
+      "presence_sensors": "Select at least one occupancy sensor.",
+      "invalid_recovery_targets": "Choose bounded heating and cooling setbacks in the correct direction.",
+      "presence_required": "Select household presence inputs before enabling scheduled recovery.",
+      "invalid_return_time": "Enter a local time without a UTC offset.",
+      "return_learning_people_required": "Choose at least one resident from Household presence."
+    }
+  },
+  "selector": {
+    "return_learning_mode": {
+      "options": {
+        "off": "Off",
+        "observe": "Observe",
+        "suggest": "Suggest"
+      }
+    },
+    "ecobee_staging_rule": {
+      "options": {
+        "unverified": "Unverified or Auto",
+        "temperature": "Heat Stage 2 Temp Delta",
+        "runtime": "Heat Stage 1 Max Runtime"
+      }
+    },
+    "ecobee_reverse_staging": {
+      "options": {
+        "unverified": "Unverified",
+        "on": "On",
+        "off": "Off"
+      }
+    },
+    "presence_mode": {
+      "options": {
+        "disabled": "Disabled",
+        "phones": "Phones",
+        "occupancy": "Occupancy sensors",
+        "either": "Either phones or occupancy sensors",
+        "guarded": "Guarded phones with indoor occupancy veto"
+      }
     }
   },
   "entity": {
@@ -190,7 +311,7 @@
     },
     "set_ready_by": {
       "name": "Set ready by",
-      "description": "Request a temperature by a dated deadline.",
+      "description": "Set an explicit deadline. It takes precedence over scheduled returns and learned readiness.",
       "fields": {
         "entry_id": {
           "name": "Config entry ID",

@@ -18,6 +18,81 @@ def electricity_cost(kwh, price):
     return 0.0 if kwh == 0 else kwh * price if None not in (kwh, price) else None
 
 
+def corrected_combined(configured_combined, matching_supply, final_supply):
+    return configured_combined - matching_supply + final_supply
+
+
+SUPPLY_FIELDS = ("configured_combined", "matching_supply", "final_supply")
+FINALIZED_SUPPLY = "finalized supply · configured combined rate"
+CONFLICTING_SUPPLY = "conflicting finalized supply revisions"
+
+
+def aligned_supply_values(start, values, component_hours):
+    values = tuple(number(value) for value in values)
+    if None in values or any(
+        stamp is not None and timestamp(stamp) != start for stamp in component_hours
+    ):
+        return None
+    return values
+
+
+def valid_correction(row):
+    return isinstance(row, dict) and all(
+        number(row.get(key)) is not None for key in SUPPLY_FIELDS
+    )
+
+
+def correction_order(row):
+    published = timestamp(row.get("published_at"))
+    revision = row.get("revision", 0)
+    return (
+        (1, published.timestamp())
+        if published is not None
+        else (0, revision if type(revision) is int and revision >= 0 else 0)
+    )
+
+
+def correction_price(row):
+    if row.get("conflict"):
+        return None, CONFLICTING_SUPPLY
+    return corrected_combined(
+        *(number(row[key]) for key in SUPPLY_FIELDS)
+    ), FINALIZED_SUPPLY
+
+
+def select_correction(first, second):
+    """Resolve persisted replicas by provenance, never by Store load order."""
+    if not valid_correction(first):
+        return second if valid_correction(second) else None
+    if not valid_correction(second) or first == second:
+        return first
+    a, b = correction_order(first), correction_order(second)
+    originals_match = all(first[key] == second[key] for key in SUPPLY_FIELDS[:2])
+    conflict = not originals_match or (
+        a == b
+        and (
+            first["final_supply"] != second["final_supply"]
+            or first.get("conflict")
+            or second.get("conflict")
+        )
+    )
+    if a == b:
+        # Keep the same representative regardless of which Store was loaded first.
+        winner = min(
+            (first, second),
+            key=lambda row: tuple(number(row[key]) for key in SUPPLY_FIELDS),
+        )
+    else:
+        winner = first if a > b else second
+    seen = set(first.get("seen", ())) | set(second.get("seen", ()))
+    seen.update((first["final_supply"], second["final_supply"]))
+    return {
+        **winner,
+        "seen": sorted(seen),
+        "conflict": bool(conflict or winner.get("conflict")),
+    }
+
+
 def day_ahead(now, combined, raw, combined_report=None, raw_report=None):
     """Decode an explicitly dated curve, or an hN curve with dated provenance."""
     local_day = now.astimezone(CHICAGO).date()
@@ -101,19 +176,138 @@ class Prices:
     running_hour: object = None
     error: float | None = None
     history: dict = field(default_factory=dict)
+    supply_components: dict = field(default_factory=dict)
     first_expectation: float | None = None
 
     def finalize_supply(
-        self, start, configured_combined, matching_supply, corrected_supply
+        self,
+        start,
+        configured_combined,
+        matching_supply,
+        corrected_supply,
+        *,
+        combined_hour=None,
+        supply_hour=None,
+        final_hour=None,
+        published_at=None,
     ):
         """Apply a finalized supply correction only to a known aligned combined hour."""
-        if None in (configured_combined, matching_supply, corrected_supply):
-            return False
-        self.history[start] = (
-            configured_combined - matching_supply + corrected_supply,
-            "finalized supply · configured combined rate",
+        start = timestamp(start)
+        published = timestamp(published_at)
+        values = aligned_supply_values(
+            start,
+            (configured_combined, matching_supply, corrected_supply),
+            (combined_hour, supply_hour, final_hour),
         )
+        if (
+            start is None
+            or start != hour(start)
+            or values is None
+            or published_at is not None
+            and published is None
+        ):
+            return False
+        return self._accept_supply(start, published, {values})
+
+    def _accept_supply(self, start, published, candidates):
+        # Candidates in one publication group are peers. A cached copy of one
+        # candidate cannot give the other candidates a newer publication.
+        conflict = len(candidates) > 1
+        original = self.supply_components.get(start)
+        original = original if valid_correction(original) else {}
+        current = timestamp(original.get("published_at"))
+        if current is not None and (published is None or published < current):
+            return False
+        if original:
+            basis = tuple(original[key] for key in SUPPLY_FIELDS[:2])
+            candidates = {
+                candidate for candidate in candidates if candidate[:2] == basis
+            }
+            if not candidates:
+                return False
+        combined, matching, final = min(candidates)
+        finals = {candidate[2] for candidate in candidates}
+        seen = set(original.get("seen", ()))
+        if original and current == published:
+            if not conflict and original["final_supply"] == final:
+                return True
+            if conflict and original.get("conflict") and finals <= seen:
+                return True
+        if (
+            published is None
+            and original
+            and not conflict
+            and (original.get("conflict") or final in seen)
+        ):
+            return False
+        if original:
+            seen.add(original["final_supply"])
+        row = {
+            "configured_combined": combined,
+            "matching_supply": matching,
+            "final_supply": final,
+            "revision": original.get("revision", 0) + 1,
+            "published_at": published.isoformat() if published is not None else None,
+            "seen": sorted(seen | finals),
+            "conflict": conflict,
+        }
+        if current is not None and published == current:
+            row = select_correction(original, row)
+        self.set_correction(start, row)
         return True
+
+    def set_correction(self, start, row):
+        self.supply_components[start] = row
+        value, provenance = correction_price(row)
+        if value is None:
+            self.history.pop(start, None)
+        else:
+            self.history[start] = value, provenance
+
+    def ingest_supply_corrections(self, now, reports):
+        """Apply one provider snapshot without letting array order settle conflicts."""
+        batches = {}
+        for report in reports if isinstance(reports, (list, tuple)) else ():
+            if not isinstance(report, dict):
+                continue
+            start = timestamp(report.get("interval_start"))
+            if (
+                start is None
+                or start != hour(start)
+                or not HOUR <= now - start <= timedelta(days=30)
+            ):
+                continue
+            raw_publication = report.get("published_at")
+            published = timestamp(raw_publication)
+            if raw_publication is not None and (
+                published is None or not start + HOUR <= published <= now
+            ):
+                continue
+            values = aligned_supply_values(
+                start,
+                (
+                    dollars(report.get("configured_combined_cents")),
+                    dollars(report.get("matching_supply_cents")),
+                    dollars(report.get("final_supply_cents")),
+                ),
+                (
+                    report.get("combined_interval_start"),
+                    report.get("matching_supply_interval_start"),
+                    report.get("final_supply_interval_start"),
+                ),
+            )
+            if values is not None:
+                batches.setdefault(start, {}).setdefault(published, set()).add(values)
+
+        updated = []
+        for start, versions in batches.items():
+            for published in sorted(
+                versions, key=lambda value: (value is not None, value)
+            ):
+                self._accept_supply(start, published, versions[published])
+            if self.supply_components.get(start) is not None:
+                updated.append(start)
+        return updated
 
     def update(self, now, da, running, publication, count, weather):
         this_hour = hour(now)
@@ -146,6 +340,11 @@ class Prices:
         self.history = {
             t: value
             for t, value in self.history.items()
+            if t >= this_hour - timedelta(days=30)
+        }
+        self.supply_components = {
+            t: value
+            for t, value in self.supply_components.items()
             if t >= this_hour - timedelta(days=30)
         }
         for start, value in da.items():

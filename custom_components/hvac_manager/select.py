@@ -29,8 +29,11 @@ class ControllerMode(ManagerEntity, SelectEntity):
             raise HomeAssistantError(
                 "Complete thermostat ownership commissioning in integration options"
             )
+        was_shadow = manager.control.mode == "shadow"
         manager.control.mode = option
         if option != "automatic":
             manager.control.pending = None
+        if was_shadow and option != "shadow" and manager.snapshot is not None:
+            manager.update_shadow(manager.snapshot)
         await manager.save_control()
         manager.refresh()

@@ -12,8 +12,7 @@ from custom_components.hvac_manager.nicor import (
 def test_new_installation_requires_local_tariff_inputs():
     day = date(2027, 1, 1)
     riders = [
-        Component(key, Decimal("0.10"), day, None, "", "verified")
-        for key in DOCUMENTS
+        Component(key, Decimal("0.10"), day, None, "", "verified") for key in DOCUMENTS
     ]
     assert marginal(select_rates(day, riders)) is None
     overrides = [

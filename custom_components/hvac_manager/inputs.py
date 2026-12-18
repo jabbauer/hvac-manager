@@ -12,6 +12,8 @@ PEAK_SUCCESS = ("last_success", "last_successful_update", "last_fetch_success")
 PEAK_HEARTBEAT = "fresh HA report · upstream timestamp unavailable"
 WEATHER_RETRIEVAL_LIMIT = HOUR
 HUMIDITY_REPORT_LIMIT_MINUTES = 90
+ECOBEE_REPORTING = "Ecobee reporting"
+ECOBEE_STAGE_MISMATCH = "ecobee and thermostat reports disagree"
 
 
 def number(value):
@@ -39,7 +41,7 @@ def fahrenheit(value, unit):
     if value is None:
         return None
     if unit in ("°C", "C"):
-        return value * 1.8 + 32
+        return number(value * 1.8 + 32)
     return value if unit in ("°F", "F") else None
 
 
@@ -81,8 +83,8 @@ def ecobee_stage(now, state, heating):
     tokens = {token.strip().lower() for token in equipment.split(",")}
     stage = 2 if "auxheat2" in tokens else 1 if "auxheat1" in tokens else None
     if heating != (stage is not None):
-        return None, "ecobee and thermostat reports disagree"
-    return stage, f"Ecobee stage {stage}" if stage else "Ecobee reporting"
+        return None, ECOBEE_STAGE_MISMATCH
+    return stage, f"Ecobee stage {stage}" if stage else ECOBEE_REPORTING
 
 
 def is_pjm_v231(data):
@@ -92,13 +94,40 @@ def is_pjm_v231(data):
     )
 
 
+def pjm_activation_budget(data, now):
+    """Return the cap in minutes and any reason that bars a new declaration."""
+    cap = number(data.get("max_daily_curtailment_minutes"))
+    used = number(data.get("curtailment_minutes_used", 0))
+    if cap is None or not 0 < cap <= 24 * 60 or used is None or used < 0:
+        return None, "malformed PJM Sensor activation budget"
+    if used >= cap:
+        return cap, "PJM Sensor daily activation budget exhausted"
+    if boolean(data.get("peak_hour_active")):
+        activation = timestamp(data.get("actual_activation_time"))
+        if activation is None or activation > now:
+            return cap, "invalid PJM Sensor activation timestamp"
+        if now - activation >= cap * MINUTE:
+            return cap, "PJM Sensor continuous activation budget exhausted"
+    return cap, None
+
+
 def peak_report(now, state):
     """Use an HA report only for the inspected PJM Sensor provider contract."""
     data = attrs(state)
+    if data.get("integration_version") == "2.3.1" and not is_pjm_v231(data):
+        return "malformed PJM Sensor report"
     heartbeat = is_pjm_v231(data) and not any(key in data for key in PEAK_SUCCESS)
     quality = freshness(now, state, 30, PEAK_SUCCESS, heartbeat=heartbeat)
     if heartbeat and quality == "fresh":
         quality = PEAK_HEARTBEAT
+    if any(key in data for key in PEAK_SUCCESS) and not any(
+        timestamp(data.get(key)) for key in PEAK_SUCCESS
+    ):
+        return "invalid upstream success timestamp"
+    if quality in ("fresh", PEAK_HEARTBEAT) and is_pjm_v231(data):
+        _, issue = pjm_activation_budget(data, now)
+        if issue:
+            return issue
     return quality
 
 
@@ -137,6 +166,42 @@ def weather_slots(rows, units, issue, *, retrieved=None):
     return tuple(sorted(result, key=lambda slot: slot.start))
 
 
+def selected_weather_slots(response, entity, state, now):
+    payload = response.get(entity) if isinstance(response, dict) else None
+    rows = payload.get("forecast") if isinstance(payload, dict) else None
+    if (
+        not isinstance(rows, (tuple, list))
+        or not rows
+        or not all(isinstance(row, dict) for row in rows)
+    ):
+        raise ValueError("invalid hourly action response")
+    data = attrs(state)
+    raw_issue = payload.get("issued_at")
+    if raw_issue is None:
+        raw_issue = data.get("forecast_issued_at")
+    issue = timestamp(raw_issue)
+    if raw_issue is not None and issue is None:
+        raise ValueError("invalid forecast issue timestamp")
+    indexed = {}
+    for row in rows:
+        parsed = weather_slots((row,), data, issue, retrieved=now)
+        if (
+            not parsed
+            or parsed[0].start != hour(parsed[0].start)
+            or parsed[0].temperature is None
+        ):
+            raise ValueError("invalid hourly timestamp or temperature")
+        slot = parsed[0]
+        if indexed.setdefault(slot.start, slot) != slot:
+            raise ValueError("conflicting hourly forecasts")
+    slots = tuple(indexed[stamp] for stamp in sorted(indexed) if stamp + HOUR > now)
+    if any(second.start != first.end for first, second in zip(slots, slots[1:])):
+        raise ValueError("gap in selected hourly forecast")
+    if not slots or slots[0].start > hour(now) + HOUR:
+        raise ValueError("missing current or next hourly forecast")
+    return slots
+
+
 def current_weather_slot(now, state, forecasts):
     """Bridge the remainder of this hour when HA's hourly curve starts next hour."""
     start = hour(now)
@@ -165,19 +230,14 @@ def weather_quality(now, state, forecasts, failed):
     if not attrs(state):
         return "missing"
     if failed:
-        return "refresh failed"
+        return failed if isinstance(failed, str) else "refresh failed"
     if not forecasts:
         return "missing"
     current = next((slot for slot in forecasts if slot.start <= now < slot.end), None)
     if not weather_slot_usable(current, now):
         return "stale or current hour unavailable"
     upcoming = next(
-        (
-            slot
-            for slot in forecasts
-            if slot.end > now and slot.weather_observed is None
-        ),
-        None,
+        (slot for slot in forecasts if slot.start == hour(now) + HOUR), None
     )
     if weather_slot_usable(upcoming, now) and upcoming.weather_issue is not None:
         return "available · provider issue time"
@@ -200,6 +260,8 @@ def read_snapshot(hass, settings, now, revision, forecasts=(), *, weather_failed
     ctx = climate.context if climate else None
     heating_stage, stage_quality = (
         ecobee_stage(now, state("stage_source"), ca.get("hvac_action") == "heating")
+        if settings.get("stage_source") and not settings.get("_stage_unpaired")
+        else (None, "selected ecobee identity unavailable or mismatched")
         if settings.get("stage_source")
         else (None, "No stage source selected · using staging rules when configured")
     )
@@ -221,8 +283,11 @@ def read_snapshot(hass, settings, now, revision, forecasts=(), *, weather_failed
         ctx.user_id if ctx else None,
         heating_stage,
     )
-    weather_state = state("weather")
+    weather_state = None if settings.get("_weather_unavailable") else state("weather")
     forecasts = current_weather_slot(now, weather_state, forecasts)
+    weather_status = weather_quality(now, weather_state, forecasts, weather_failed)
+    if not weather_status.startswith("available"):
+        forecasts = ()
     quality = {
         "thermostat": "available" if ca else "missing",
         "Heating stage": stage_quality,
@@ -232,7 +297,7 @@ def read_snapshot(hass, settings, now, revision, forecasts=(), *, weather_failed
             now, state("running"), 15, ("interval_updated_at", "last_success")
         ),
         "day_ahead": "available" if attrs(state("day_ahead")) else "missing",
-        "weather": weather_quality(now, weather_state, forecasts, weather_failed),
+        "weather": weather_status,
     }
     for key in ("pjm", "comed"):
         quality[key] = peak_report(now, state(key))
