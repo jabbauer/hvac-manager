@@ -18,7 +18,6 @@ from .const import (
 )
 from .ecobee import (
     IMPORTED_THRESHOLDS,
-    STAGING_FIELDS,
     THRESHOLDS,
     ecobee_entity,
     imported_thresholds,
@@ -33,6 +32,7 @@ from .presence import (
     linked_trackers,
 )
 from .providers import paired, provider_candidates, supports
+from .staging import COMBINED, STAGING_FIELDS, thresholds_known
 
 
 def fields(settings, keys, *, entities=False):
@@ -587,6 +587,10 @@ class HVACOptions(config_entries.OptionsFlow):
                 settings["normal_high"] - settings["normal_low"] - 2
             ):
                 errors["heat_cool_min_delta"] = "invalid_bounds"
+            elif user_input.get("staging_rule") == COMBINED and not thresholds_known(
+                user_input
+            ):
+                errors["staging_rule"] = "combined_thresholds"
             else:
                 return self.async_create_entry(
                     title="",

@@ -7,6 +7,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry
 
 from .providers import paired
+from .staging import STAGING_FIELDS
 
 THRESHOLDS = (
     "heat_stage_2_temp_delta",
@@ -20,11 +21,6 @@ THRESHOLDS = (
     "cool_dissipation_time",
     "heat_cool_min_delta",
 )
-
-STAGING_FIELDS = {
-    "temperature": "heat_stage_2_temp_delta",
-    "runtime": "heat_stage_1_max_runtime",
-}
 
 # Ecobee temperatures are tenths of a degree Fahrenheit; timers here are seconds.
 # The stage differential API fields do not reliably match the thermostat screen.

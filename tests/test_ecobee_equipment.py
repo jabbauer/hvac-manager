@@ -89,6 +89,13 @@ async def test_equipment_flow_detects_configured_ecobee_and_retains_generic_opti
             "run_on_minutes": 6,
         }
     )
+    combined = {**ecobee, "staging_rule": "temperature_or_runtime"}
+    for key in ("heat_stage_1_max_runtime", "heat_stage_2_temp_delta"):
+        invalid = {k: v for k, v in combined.items() if k != key}
+        result = await flow.async_step_ecobee_equipment(invalid)
+        assert result["errors"]["staging_rule"] == "combined_thresholds"
+    both = (await flow.async_step_ecobee_equipment(combined))["data"]
+    assert both["ecobee_thresholds"]["staging_rule"] == "temperature_or_runtime"
     saved = (await flow.async_step_ecobee_equipment(ecobee))["data"]
     assert saved["ecobee_threshold_source"] == "climate.stage"
     assert saved["ecobee_thresholds"]["heat_stage_1_max_runtime"] == 120

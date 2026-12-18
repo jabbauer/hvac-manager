@@ -198,6 +198,7 @@
       "provider_mismatch": "Choose the configured provider and correct device for this capability.",
       "provider_capability": "The selected entity does not report this capability.",
       "temperature_unit": "Choose a temperature sensor reporting Fahrenheit or Celsius.",
+      "combined_thresholds": "Enter both a positive Stage 2 temperature difference and a positive Stage 1 maximum runtime.",
       "invalid_bounds": "Check the temperature limits, heat/cool separation and price thresholds.",
       "invalid_rate": "Enter a valid decimal rate and effective date.",
       "presence_people": "Select at least one person for phone presence.",
@@ -220,7 +221,8 @@
       "options": {
         "unverified": "Unverified or Auto",
         "temperature": "Heat Stage 2 Temp Delta",
-        "runtime": "Heat Stage 1 Max Runtime"
+        "runtime": "Heat Stage 1 Max Runtime",
+        "temperature_or_runtime": "Temperature OR runtime (whichever comes first)"
       }
     },
     "ecobee_reverse_staging": {

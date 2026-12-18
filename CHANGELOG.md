@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.3.1
+
+- Added an opt-in ecobee Temperature OR runtime trigger. Projections preserve observed opening stages, split energy costs at the runtime threshold and label capacity-based estimates when a fitted large-call response is missing.
+
 ## v0.3.0
 
 - Added optional guarded presence. Indoor occupancy, motion or a guest override cancels simulated vacancy even when the selected phones are away.

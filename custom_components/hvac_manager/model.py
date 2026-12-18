@@ -5,6 +5,8 @@ from math import exp, sqrt
 
 import numpy as np
 
+from .staging import COMBINED, thresholds_known
+
 
 @dataclass(frozen=True)
 class Model:
@@ -271,6 +273,9 @@ def opening_stage_transition(native, stage, previous, delta, elapsed):
     """Resolve an existing call only on a projected crossing of a verified rule."""
     if not native or previous is None:
         return stage
+    mode = native.get("staging_rule")
+    if mode == COMBINED and not thresholds_known(native):
+        return stage
     prior_delta, prior_elapsed = previous
     gap_known = prior_delta is not None and delta is not None
     differential = native.get("heat_differential")
@@ -284,11 +289,11 @@ def opening_stage_transition(native, stage, previous, delta, elapsed):
     threshold = native.get("heat_stage_2_temp_delta")
     timer = native.get("heat_stage_1_max_runtime")
     if (
-        native.get("staging_rule") == "temperature"
+        mode in ("temperature", COMBINED)
         and threshold is not None
         and gap_known
         and prior_delta < threshold <= delta
-        or native.get("staging_rule") == "runtime"
+        or mode in ("runtime", COMBINED)
         and timer is not None
         and prior_elapsed < timer <= elapsed
     ):
@@ -305,6 +310,8 @@ def stage_label(delta, elapsed, settings, previous_stage=None):
         differential = native.get("heat_differential")
         if previous_stage == 2 and reverse == "off":
             stage = 2
+        elif mode == COMBINED and thresholds_known(native):
+            stage = 2 if delta >= threshold or elapsed >= timer else 1
         elif mode == "temperature" and threshold is not None:
             stage = 2 if delta >= threshold else 1
         elif mode == "runtime" and timer is not None:

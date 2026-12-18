@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from time import monotonic
 
 from .const import CHICAGO
-from .ecobee import STAGING_FIELDS, heat_run_on, minimum_on_times, peak_run_on
+from .ecobee import heat_run_on, minimum_on_times, peak_run_on
 from .inputs import HOUR, MINUTE, hour, number, weather_slot_usable
 from .model import (
     Building,
@@ -18,6 +18,7 @@ from .model import (
 )
 from .rates import electricity_cost
 from .stage_recovery import WARMUP
+from .staging import COMBINED, thresholds_known
 from .supervisor import baseline
 from .types import Demand, Plan, PlanStep
 
@@ -108,6 +109,23 @@ def simulate(
     elapsed = settings.get("action_minutes", 0.0)
     native = settings.get("ecobee_thresholds") or {}
     staging = native_staging(settings)
+    combined = native.get("staging_rule") == COMBINED and thresholds_known(native)
+    capacity_estimate = False
+    if combined:
+        exact_timers = True
+        # Seed only this forecast. Never feed synthetic data back to the fit.
+        if "large" not in model.thermal and model.thermal.get("small", 0) > 0:
+            low_input = number(settings.get("heat1_btuh"))
+            high_input = number(settings.get("heat2_btuh"))
+            if low_input and high_input and high_input > low_input > 0:
+                model = replace(
+                    model,
+                    thermal={
+                        **model.thermal,
+                        "large": model.thermal["small"] * high_input / low_input,
+                    },
+                )
+                capacity_estimate = True
     calibration = (
         settings.get("_shadow_calibration") if opening_stage_evidence else None
     )
@@ -116,7 +134,7 @@ def simulate(
         settings.get("_shadow_thermal_residuals", {}) if opening_stage_evidence else {}
     )
     opening_call = (
-        opening_stage_evidence
+        (opening_stage_evidence or combined)
         and action == "heating"
         and bool(
             settings.get("stage_source")
@@ -145,7 +163,7 @@ def simulate(
         )
     opening_inferred = False
     unknown_heat_start = (
-        not opening_stage_evidence
+        not opening_call
         and staging is not None
         and action == "heating"
         and previous_stage is None
@@ -299,7 +317,8 @@ def simulate(
                 if exact_timers and stage != 2:
                     limit = (
                         staging.get("heat_stage_1_max_runtime")
-                        if staging and staging.get("staging_rule") == "runtime"
+                        if staging
+                        and staging.get("staging_rule") in ("runtime", COMBINED)
                         else settings.get("stage_minutes")
                         if staging is None and not opening_call
                         else None
@@ -338,6 +357,8 @@ def simulate(
                 if calibration and requested == "heating" and (staging or opening_call)
                 else None
             )
+            if capacity_estimate and stage == 2 and calibrated is None:
+                label += " (capacity estimate)"
             state = advance(
                 model,
                 state,
@@ -693,9 +714,8 @@ def plan(snap, model, settings, gas, bounds, deadline=None):
             settings.get(key) is not None for key in ("stage_delta", "stage_minutes")
         )
     else:
-        rule_field = STAGING_FIELDS.get(native.get("staging_rule"))
         reverse = native.get("reverse_staging")
-        staging_known = rule_field in native and (
+        staging_known = thresholds_known(native) and (
             reverse == "off" or reverse == "on" and "heat_differential" in native
         )
     if (
