@@ -223,6 +223,257 @@ function returnLearningHtml(status, message, busy, openResidents) {
     <p role="status">${escape(message)}</p></section>`;
 }
 
+
+const HOUR = 3600000;
+const localHour = new Intl.DateTimeFormat("en-US", {timeZone:"America/Chicago", hourCycle:"h23", hour:"2-digit"});
+const clockHour = new Intl.DateTimeFormat("en-US", {timeZone:"America/Chicago", hour:"numeric", timeZoneName:"short"});
+const numeric = Number.isFinite;
+function dayBounds(now) {
+  let start = Math.floor(now/HOUR)*HOUR;
+  while (+localHour.format(start)) start -= HOUR;
+  let end = start + 23*HOUR;
+  while (+localHour.format(end)) end += HOUR;
+  return [start,end];
+}
+
+function lastReading(data,key) {
+  const air = key === "air", name = air ? "indoor" : "humidity";
+  const {actual,dashboard,history} = data;
+  const quality = actual.quality?.[name];
+  const old = history?.findLast(r => numeric(r[key]));
+  const [stamp,value] = dashboard?.last?.[key] ?? [old?.time,old?.[key]];
+  const v = actual[name] ?? value;
+  if (!numeric(v)) return "Unavailable";
+  const age = Math.max(0,Math.floor((ms(actual.now)-ms(stamp))/60000));
+  const when = numeric(age) ? ` · ${labelTime(ms(stamp))} (${age} min ago)` : "";
+  return `${fixed(v)} ${air ? "°F" : "% RH"}${when}${actual[name]==null || (quality && quality !== "fresh") ? ` · last known, ${quality==="fresh" ? "invalid" : quality || "missing"}` : ""}`;
+}
+
+function dailyData(data) {
+  const {dashboard = {},actual,history,forecast,totals,plan} = data;
+  const now = ms(actual.now), [start,end] = dayBounds(now);
+  const hour = t => (ms(t)-start)/HOUR;
+  const at = hour(actual.now), n = (end-start)/HOUR;
+  const length = (a,b) => Math.max(0,Math.min(b,n)-Math.max(a,0));
+  const steps = (ms(plan?.valid_until) > now ? plan.steps : []) ?? [];
+  const ahead = steps.filter(r => hour(r.end)>at && hour(r.start)<n);
+  const span = (r) => [Math.max(at,hour(r.start)),Math.min(n,hour(r.end))];
+  const blocks = (rows,key,scale=1) => rows.flatMap(r => {
+    const [a,b] = span(r), v = key(r);
+    return b>a && numeric(v) ? [[a,v*scale],[b,v*scale],null] : [];
+  });
+  const segments = key => {
+    const series = dashboard.series?.[key] ?? [];
+    return series.flatMap(([stamp,v],i) => {
+      const a = Math.max(0,hour(stamp)), b = Math.min(at,i+1<series.length ? hour(series[i+1][0]) : at);
+      return v!=null && b>a ? [[a,b,v]] : [];
+    });
+  };
+  const observed = key => {
+    if (dashboard.series?.[key]?.length)
+      return segments(key).flatMap(([a,b,v]) => [[a,v],[b,v],null]);
+    return history.flatMap((r,i) => [
+      ...(i && r.time-history[i-1].time > 480 ? [null] : []),
+      numeric(r[key]) ? [hour(r.time),r[key]] : null]);
+  };
+  const actions = segments("action");
+  const predicted = ahead.flatMap(r => {
+    const [a,b] = span(r), tail = Math.min(b,hour(r.start)+(r.fan_tail_minutes || 0)/60);
+    const action = r.action ?? (r.runtime ? (r.demand.mode==="cool" ? "cooling" : "heating") : "idle");
+    return tail>a ? [[a,tail,"fan"],[tail,b,action]] : [[a,b,action]];
+  });
+  const quotes = new Map((dashboard.quotes ?? []).map(([t,v]) => [hour(t),v]));
+  for (const r of forecast) if (numeric(r.da)) quotes.set(hour(r.start),r.da);
+  const rates = Object.entries(totals.electricity_hours ?? {}).flatMap(([t,r]) =>
+    numeric(r.rate) && hour(t)>=0 && hour(t)<at ? [[hour(t),Math.min(hour(t)+1,at),100*r.rate,r.source]] : []);
+  const costs = ahead.map(r => {
+    const [a,b] = span(r);
+    return numeric(r.cost) ? r.cost * length(a,b)/(hour(r.end)-hour(r.start)) : null;
+  });
+  const total = costs.length && costs.every(numeric) ? costs.reduce((a,b)=>a+b,0) : null;
+  const wind = {"mph":1,"mi/h":1,"km/h":1/1.609344,"m/s":2.23693629,"kn":1.15077945,"kt":1.15077945}[dashboard.wind_unit];
+  const forecastRows = forecast.filter(r=>hour(r.start)>=at && hour(r.start)<n);
+  return {at,n,start,actions,predicted,observed,rates,quotes,total,ahead,span,hour,
+    expected:blocks(forecast,r=>r.price,100),
+    dayAhead:Array.from(quotes,([x,v])=>[x+0.5,100*v]),
+    target:blocks(ahead,r=>r.demand.target),
+    projected:key=>ahead.map(r=>numeric(r[key]) ? [hour(r.end),r[key]] : null),
+    weather:key=>blocks(forecastRows,r=>numeric(r[key]) ? r[key]*(key==="wind" ? wind : 1) : null)};
+}
+
+const dayStyle = `
+#charts {--blue:#0076cc;--purple:#7844cd;--heat:#c54b0b;--green:#008578;--gray:#55728e;
+  --muted:var(--secondary-text-color,#526677);--line:var(--divider-color,#d5e2ea);
+  --tint:color-mix(in srgb,var(--blue) 7%,transparent);font-variant-numeric:tabular-nums}
+#charts.dark {--blue:#69bcff;--purple:#c7a1ff;--heat:#ff975b;--green:#4dd6c7;--gray:#a2b8ca;--muted:var(--secondary-text-color,#bbb)}
+#charts nav,#charts .strip,#charts .readout,#charts .key,#charts .heading {display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px}
+#charts nav {border-bottom:1px solid var(--line);margin:4px 0 12px}
+#charts button {border:0;background:transparent;margin:0;padding:10px 5px;border-radius:0;border-bottom:3px solid transparent}
+#charts button[aria-pressed=true]{color:var(--blue);border-color:currentColor;font-weight:600}
+#charts section {padding:clamp(10px,2vw,20px);border-radius:14px}
+#charts .heading {justify-content:space-between;margin:10px 0 3px;gap:5px}
+#charts .strip {margin:10px 0 14px;gap:9px 24px}
+#charts .strip b {display:block;font-size:1.48em;margin-top:3px;font-weight:500}
+#charts small,#charts .key,#charts .note {color:var(--muted);font-size:.87em}
+#charts .readout {background:var(--tint);padding:11px;border-radius:8px;justify-content:space-between;font-size:.93em}
+#charts .key {gap:5px 12px}
+#charts i {display:inline-block;width:15px;vertical-align:middle;margin-right:4px;border-top:3px solid}
+#charts .twins {display:grid;gap:12px 24px;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))}
+#charts .graph {min-width:0}
+#charts svg {touch-action:pan-y;overflow:visible}
+#charts text {fill:var(--muted);font-size:11px}
+#charts label {display:flex;align-items:center;margin-top:8px}
+#charts input {flex:1;min-width:60px;accent-color:var(--blue)}
+#charts .note {line-height:1.55;margin:7px 0 0}
+`;
+
+const paint = color => `var(--${color})`;
+function dayGraph(node, graph, day, select) {
+  const {series=[],equipment=false,loss=false,rates=[],title} = graph;
+  const W = Math.max(165,node.clientWidth), H = equipment ? 68 : loss ? 298 : 142;
+  const L=37, R=W-10, T=12, B=H-28;
+  const points = series.flatMap(s=>s.rows).filter(p=>p && (loss || (p[0]>=0 && p[0]<=day.n)));
+  const values = points.map(p=>p[1]).concat(rates.map(r=>r[2]));
+  if (rates.length || loss || graph.zero) values.push(0);
+  if (!values.length) values.push(0,1);
+  const gap = Math.max(...values)-Math.min(...values);
+  const unit = [0.1,0.2,0.5,1,2,5,10,20,50,100].find(v=>v>=gap/(loss?6:4)) ?? 200;
+  const min = Math.floor(Math.min(...values)/unit)*unit;
+  const max = Math.max(min+unit,Math.ceil(Math.max(...values)/unit)*unit);
+  const low = loss ? Math.floor(Math.min(...points.map(p=>p[0]))) : 0;
+  const high = loss ? Math.max(low+1,Math.ceil(Math.max(...points.map(p=>p[0])))) : day.n;
+  const x = v=>L+(v-low)*(R-L)/(high-low), y=v=>B-(B-T)*(v-min)/(max-min);
+  const rect = (a,b,top,h,c,opacity=1)=>`<rect x="${x(a)}" y="${top}" width="${Math.max(0,x(b)-x(a))}" height="${h}" fill="${c}" opacity="${opacity}"/>`;
+  let svg = loss ? "" : rect(day.at,day.n,T,B-T,paint("tint"));
+  if (!loss) {
+    svg+=rect(day.selected,day.selected+1,T,B-T,paint("blue"),.09);
+    for(const [a,b] of day.peaks) svg+=rect(a,b,T,B-T,paint("heat"),.13);
+  }
+  if (!equipment) for(let k=0;k<=Math.round((max-min)/unit);k++){
+    const v=min+k*unit;
+    svg+=`<path d="M${L} ${y(v)}H${R}" stroke="var(--line)"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${+v.toFixed(2)}</text>`;
+  }
+  const tick = loss ? Math.max(1,Math.ceil((high-low)*55/(R-L))) : W<355?6:W<620?4:3;
+  for(let i=low;i<high;i+=tick){
+    if(x(i)>R-19) break;
+    const t=loss?`${i}°`:clockHour.format(day.start+i*HOUR).split(" ").slice(0,2).join(" ");
+    svg+=`<text x="${x(i)}" y="${H-7}" text-anchor="middle">${t}</text>`;
+  }
+  if (equipment) {
+    const tone={idle:"line",off:"line",heating:"heat",cooling:"blue",fan:"gray"};
+    for(const rows of [day.actions,day.predicted]) for(const [a,b,v] of rows) {
+      const color=paint(tone[v]||"purple"), planned=rows===day.predicted;
+      svg+=rect(a,b,T+5,B-T-10,color,planned?.55:1);
+      if(planned) svg+=rect(a,b,T+5,3,color);
+    }
+  }
+  for(const [a,b,v] of rates) svg+=rect(a,b,Math.min(y(v),y(0)),Math.max(1,Math.abs(y(v)-y(0))),paint("green"),.85);
+  for(const {rows,color,dash,dots} of series){
+    let path="",prev=null;
+    for(const [index,p] of rows.entries()) {
+      // Connect step edges only where adjacent intervals share a boundary.
+      if(!p && prev && rows[index+1]?.[0]===prev[0]) continue;
+      if(!p || p[0]<low || p[0]>high){prev=null;continue;}
+      const [a,v]=p;
+      if(dots) svg+=`<circle cx="${x(a)}" cy="${y(v)}" r="3" fill="${paint(color)}" opacity="${loss?.38:1}"><title>${escape(loss?`${a} °F outside · ${p[2]} °F inside · ${v} °F/h`: `${v.toFixed(2)} ¢/kWh`)}</title></circle>`;
+      else path+=`${prev?"L":"M"}${x(a).toFixed(2)},${y(v).toFixed(2)}`;
+      prev=p;
+    }
+    if(path) svg+=`<path d="${path}" stroke="${paint(color)}" stroke-width="2" fill="none" ${dash?'stroke-dasharray="5 3"':""}/>`;
+  }
+  if(!loss) svg+=`<path d="M${x(day.at)} 4V${B}" stroke="currentColor" stroke-dasharray="2 3"/>`;
+  if(!equipment && !points.length && !rates.length) svg+=`<text x="${(L+R)/2}" y="${H/2}" text-anchor="middle">No data available</text>`;
+  node.innerHTML=`<svg role="img" aria-label="${escape(title)}" style="height:${H}px" viewBox="0 0 ${W} ${H}">${svg}</svg>`;
+  if(!loss) node.onclick=e=>select(Math.max(0,Math.min(day.n-1,Math.floor((e.clientX-node.getBoundingClientRect().left-L)*day.n/(R-L)))));
+}
+
+function dayPanel(view,container) {
+  const data=view.data, d=dailyData(data), {dashboard={},actual}=data;
+  const {n,at,start,observed,weather,projected}=d;
+  d.peaks=data.peaks.filter(p=>!p.released).map(p=>[Math.max(0,d.hour(p.protect_from)),Math.min(n,d.hour(p.end))]).filter(([a,b])=>b>a);
+  if(view.dayStart!==start) {view.dayStart=start;view.selected=null;}
+  d.selected=view.selected ?? Math.floor(at);
+  const page=view.pageName ?? "Today", loss=page==="Heat loss", ref=view.reference ?? 69;
+  const graphs=[], line=(label,color,rows,dash=false,dots=false)=>({label,color,rows,dash,dots});
+  const graph=(title,series,options={})=>{
+    const i=graphs.push({title,series,...options})-1;
+    const keys=options.keys ?? series;
+    return `<div class="graph"><div class="heading"><strong>${title}</strong><div class="key">${keys.map(({label,color,dash})=>`<span><i style="border-color:${paint(color)};border-top-style:${dash?"dashed":"solid"}"></i>${label}</span>`).join("")}</div></div><div data-plot="${i}"></div></div>`;
+  };
+  const runtime=(rows,a,b,action)=>rows.reduce((sum,[s,e,k])=>sum+(!action||k===action?Math.max(0,Math.min(b,e)-Math.max(a,s))*60:0),0);
+  const duration=m=>`${Math.floor(Math.round(m)/60)}h ${Math.round(m)%60}m`;
+  const cool=actual.thermostat.mode==="cool", action=cool?"cooling":"heating", verb=cool?"cool":"heat";
+  const before=runtime(d.actions,0,at), after=runtime(d.predicted,at,n);
+  const stats=`<div class="strip"><div><small>Observed ${verb}</small><b>${before?duration(runtime(d.actions,0,at,action)):"—"}</b></div>
+    <div><small>Planned ${verb}</small><b>${after?duration(runtime(d.predicted,at,n,action)):"—"}</b></div>
+    <div><small>Planned gas + electric</small><b>${numeric(d.total)?`$${fixed(d.total,2)}`:"—"}</b></div></div>`;
+  const inspect=`<div class="readout" aria-live="polite"></div>`;
+  let body="";
+  if(page==="Today"){
+    body=`<h2>${cool?"Cooling":"Heating"} plan</h2>${stats}${inspect}`+
+      graph("Indoor temperature · °F",[line("Room","blue",observed("air")),line("Target","purple",observed("target")),
+        line("Predicted","blue",projected("temperature"),true),line("Planned target","purple",d.target,true)])+
+      graph("Equipment",[],{equipment:true,keys:[line("Heat","heat"),line("Cool","blue"),line("Fan","gray"),line("Idle / off","line"),line("Planned","heat",[],true)]})+
+      graph("Electricity · ¢/kWh",[line("Expected","blue",d.expected,true),line("Day-ahead","purple",d.dayAhead,false,true)],
+        {rates:d.rates,keys:[line("Observed estimate","green"),line("Expected","blue",[],true),line("Day-ahead •","purple")]});
+  } else if(loss){
+    const dots=dashboard.loss ?? [], curve=dashboard.curves?.[ref] ?? [];
+    body=`<h2>Heat loss while idle · °F/h</h2>Indoor reference ${[67,69,71].map(t=>`<button data-ref="${t}" aria-pressed="${ref===t}">${t} °F</button>`).join("")}
+    ${dots.length?graph("Outdoor temperature · °F",[line(`${dots.length} idle periods`,"blue",dots,false,true),...(curve.length?[line("Learned rate","heat",curve)]:[])],{loss:true}):"<p>Waiting for continuous idle measurements.</p>"}
+    <p class="note">Last 30 days, up to 400 idle periods. Positive values mean cooling. Each point uses the last 10–60 minutes after skipping the first interval. ${curve.length?"The line holds building mass at the selected room temperature and assumes no solar gain. Points use actual room temperatures.":"No learned heating curve available."}</p>`;
+  } else {
+    const compare=(title,key,rows)=>graph(title,[line("Observed","blue",observed(key)),line("Forecast","green",rows,true)]);
+    body=inspect+`<div class="twins">`+compare("Indoor · °F","air",projected("temperature"))+compare("Outdoor · °F","outdoor",weather("temperature"))+
+      compare("Indoor humidity · %","rh",projected("humidity"))+compare("Outdoor humidity · %","outdoor_rh",weather("humidity"))+
+      compare("Wind · mph","wind",weather("wind"))+graph("Rain · previous hour, mm",[line("Observed","blue",observed("rain"))],{zero:true})+
+      graph("Precipitation probability · %",[line("Forecast","green",weather("precipitation"),true)],{zero:true})+`</div>`;
+  }
+  container.classList.toggle("dark",!!view.ha?.themes?.darkMode);
+  container.innerHTML=`<div class="heading"><strong>${escape(data.mode)} · ${escape(actual.thermostat.action)}</strong><small>${labelTime(ms(actual.now))} · Chicago</small></div>
+    <div class="note">Last reported · ${escape(lastReading(data,"air"))} &nbsp; / &nbsp; ${escape(lastReading(data,"rh"))}</div>
+    <nav>${["Today","Conditions","Heat loss"].map(p=>`<button data-page="${p}" aria-pressed="${page===p}">${p}</button>`).join("")}</nav>
+    <section>${body}${loss?"":`<label>Hour <input type="range" min="0" max="${n-1}" value="${d.selected}"><output></output></label>
+    <p class="note">Shaded area shows projections. ${d.peaks.length?"Orange marks peak protection. ":""}${after?"":"No current equipment plan. "}${page==="Today"?`Equipment coverage · ${duration(before)} observed, ${duration(after)} planned. Targets are model values. Past prices are combined estimates and may be provisional. Day-ahead dots show available quotes.`:"HomeKit readings hold until changed. Gaps indicate missing data. Weather forecasts start next hour."}</p>`}</section>`;
+  const redraw=()=>dayPanel(view,container);
+  container.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{view.pageName=b.dataset.page;redraw();});
+  container.querySelectorAll("[data-ref]").forEach(b=>b.onclick=()=>{view.reference=+b.dataset.ref;redraw();});
+  const slider=container.querySelector("input");
+  function draw(){
+    if(slider){
+      const h=d.selected, label=clockHour.format(start+h*HOUR);
+      slider.value=h;
+      slider.setAttribute("aria-valuetext",label);
+      container.querySelector("output").textContent=label;
+      const items=[label], rate=d.rates.find(r=>r[0]===h);
+      const sample=rows=>rows.find((p,i)=>p && p[0]<h && rows[i+1]?.[0]>h)?.[1] ??
+        rows.find((p,i)=>p && p[0]>=h && p[0]<h+1 && (p[0]!==h || rows[i+1]!==null))?.[1];
+      const add=(name,v,u,places=1)=>{if(numeric(v)) items.push(`${name} ${fixed(v,places)}${u}`);};
+      if(page==="Today"){
+        for(const [name,rows] of [["Observed",d.actions],["Planned",d.predicted]]){
+          if(runtime(rows,h,h+1)) add(name,runtime(rows,h,h+1,action),` min ${verb}`,0);
+        }
+        add("Target",sample(observed("target")),"°F");
+        add("Planned target",sample(d.target),"°F");
+        if(rate) add(rate[3]||"Observed",rate[2],"¢",2);
+        add("Expected",sample(d.expected),"¢",2);
+        add("Day-ahead",d.quotes.get(h)*100,"¢",2);
+      } else {
+        for(const g of graphs) for(const s of g.series) add(`${g.title.split(" ·")[0]} ${s.label.toLowerCase()}`,sample(s.rows),g.title.split(" · ")[1]);
+      }
+      if(items.length===1) items.push("No data for this hour");
+      container.querySelector(".readout").innerHTML=items.map(v=>`<span>${escape(v)}</span>`).join("");
+    }
+    graphs.forEach((g,i)=>dayGraph(container.querySelector(`[data-plot="${i}"]`),g,d,select));
+  }
+  function select(h){view.selected=d.selected=h;draw();}
+  if(slider) slider.oninput=()=>select(+slider.value);
+  draw();
+  view.dayResize?.disconnect();
+  view.dayResize=new ResizeObserver(draw);
+  view.dayResize.observe(container);
+}
+
+
 const styles = `
   :host { display:block; color:var(--primary-text-color,#222); }
   main { max-width:1280px; margin:auto; padding:clamp(12px,3vw,28px); box-sizing:border-box; }
@@ -388,9 +639,9 @@ class HVACManagerView extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({mode: "open"});
-    this.shadowRoot.innerHTML = `<style>${styles}</style><main><h1>HVAC Manager</h1>
+    this.shadowRoot.innerHTML = `<style>${styles}${dayStyle}</style><main><h1>HVAC Manager</h1>
       <div id="data" aria-live="off">Connecting to Home Assistant…</div>
-      <div id="return-learning"></div><div id="charts"></div><div id="details"></div>
+      <div id="return-learning"></div><div id="legacy"></div><div id="details"></div>
       <div id="actions"></div><p class="message" role="status"></p></main>`;
     this.shadowRoot.addEventListener("submit", (event) => this.submit(event));
     this.shadowRoot.addEventListener("click", (event) => this.click(event));
@@ -403,6 +654,7 @@ class HVACManagerView extends HTMLElement {
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.connected = false;
+    this.dayResize?.disconnect();
     this.returnStatus = null;
     this.returnMessage = "";
     this.returnUpdateAt = null;
@@ -558,12 +810,15 @@ class HVACManagerView extends HTMLElement {
   }
 
   clearCharts() {
-    this.shadowRoot.querySelector("#charts").replaceChildren();
+    this.shadowRoot.querySelector("#charts")?.replaceChildren();
+    this.dayResize?.disconnect();
+    this.shadowRoot.querySelector("#legacy").replaceChildren();
     this.plotly = null;
   }
 
   renderCharts(data) {
-    const container = this.shadowRoot.querySelector("#charts");
+    dayPanel(this,this.shadowRoot.querySelector("#charts"));
+    const container = this.shadowRoot.querySelector("#legacy");
     if (this.chartEngine === "plotly" && !this.plotlyFailed) {
       if (customElements.get("plotly-graph")) {
         const hass = {...this.ha, hvacManagerChart: plotlyData(data)};
@@ -593,8 +848,7 @@ class HVACManagerView extends HTMLElement {
       }
     }
     this.plotly = null;
-    container.innerHTML = `<section><h2>Measured and forecast conditions</h2>${data.groups.map(({title, lines}) =>
-      plot(title, lines, data.dates, data.peaks, data.hold)).join("")}</section>`;
+    container.replaceChildren();
   }
 
   render() {
@@ -663,12 +917,14 @@ class HVACManagerView extends HTMLElement {
           "Off is requested." : "Peak control is inactive in the current commissioning state."}</div>` : ""}
       ${plan?.violations?.[2] > 0 ? `<div class="banner" role="alert">
         A planned peak is predicted to exceed the 65–86 °F outer range.</div>` : ""}
+      <div id="charts"></div>
       <div class="grid"><section><h2>Thermostat</h2><dl>${list([
         ["Controller", mode + " · " + status], ["Actual mode / action", `${ac.mode} / ${ac.action ?? "unavailable"}`],
         ...(presence && presence.state !== "disabled" ? [
           ["Household presence (observation only)", `${presence.state} · ${presence.reason}`],
         ] : []),
-        ["Indoor", `${fixed(actual.indoor)} °F · ${fixed(actual.humidity)} % RH`],
+        ["Indoor", lastReading(this.data,"air")],
+        ["Humidity", lastReading(this.data,"rh")],
         ["Target", ac.target != null ? `${fixed(ac.target)} °F` :
           ac.low != null && ac.high != null ? `${fixed(ac.low)}–${fixed(ac.high)} °F` : "Unavailable"],
         ["Fan", ac.fan ?? "Unavailable"], ["Manual Off", manualOff ? "Explicit resume required" : "Clear"],

@@ -29,6 +29,7 @@ from pypdf.errors import PyPdfError
 from .actuator import Actuator, commanded_echo
 from .comparison import required_horizon
 from .const import CHICAGO, DEFAULTS, DOMAIN, EQUIPMENT, POLICY, SIGNAL_SNAPSHOT
+from .dashboard import Dashboard
 from .ecobee import ecobee_entity, equipment_settings, imported_thresholds, peak_run_on
 from .inputs import (
     HOUR,
@@ -192,6 +193,7 @@ class Manager:
         self.learning = Learning(self.records.history.get("learning"))
         self.learning_saved_version = self.learning.version
         self.metrics = Metrics(self.records.history)
+        self.dashboard = Dashboard(self.hass, self.settings)
         self.experiments = ShadowEvidence(
             self.records.history,
             (
@@ -283,6 +285,15 @@ class Manager:
         await self.refresh_weather()
         self.schedule_gas(self.snapshot.now)
         self.schedule_realtime(self.snapshot.now)
+        self.entry.async_create_background_task(
+            self.hass, self.load_dashboard(), "HVAC dashboard history"
+        )
+
+    async def load_dashboard(self):
+        await self.dashboard.load(self.snapshot.now)
+        if not self.closed:
+            self.last_publication_payload = None
+            self.publish()
 
     @callback
     def changed(self, event):
@@ -1448,6 +1459,8 @@ class Manager:
             capture_shadow=self.control.mode == "shadow",
             outdoor_fresh=outdoor_fresh,
         )
+        if dashboard := getattr(self, "dashboard", None):
+            dashboard.observe(self.snapshot, da)
         self.experiments.observe(
             self.snapshot,
             self.model,

@@ -12,6 +12,16 @@ Requires Home Assistant Core 2026.2.0 or later.
 
 The integration owns its config entry, storage, six sensors, mode selector, panel and frontend resource registration. Entry removal deletes the entry's owned storage and unregisters its panel and frontend resource. A Home Assistant restart clears the static file registration. Existing source entities and other integrations remain available.
 
+## Daily timeline
+
+**Today** uses the Chicago calendar day. Tap a chart or move the hour slider to inspect observed and planned operation. Heat and cooling minutes exclude blower run-on. Costs cover only the visible portion of the current plan. Shading separates the forward simulation from recorded activity. Observed electricity bars show the available combined rate estimates, including provisional hours. Day-ahead dots are omitted where the source lacks a valid quote.
+
+**Conditions** separates room and outdoor readings. A HomeKit sensor can report only on change. The last known value, time and age remain visible even when control rejects the reading. The time is the Home Assistant report time or, for recovered history, the recorded state time. Missing intervals stay blank. Wind is in mph. The paired WeatherFlow rolling hour rain total and future precipitation probability use separate scales.
+
+**Heat loss** compares the idle model at a selected indoor temperature with continuous idle periods from the past 30 days. It shows net cooling per hour, including the effects of unmeasured internal gains. Changing the indoor reference changes only the chart.
+
+The panel reads up to 26 hours of Recorder history at startup and collects changes while running. Without Recorder, coverage starts as data arrives. No dashboard observation or selection is used to train the model or command equipment.
+
 If Plotly Graph Card is already installed as a Lovelace resource, use `custom:hvac-manager-plotly-card` for aligned, interactive charts of the live snapshot. The card falls back to bundled charts if Plotly is unavailable. If a browser keeps loading an older manager asset after an update, add `/hvac_manager_assets/hvac-manager.js?v=<release-or-build>` as a JavaScript module in Dashboard Resources. Change the query value to load a new asset version.
 
 ## Commissioning

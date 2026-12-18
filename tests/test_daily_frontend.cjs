@@ -1,0 +1,38 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const source = fs.readFileSync(__dirname + "/../custom_components/hvac_manager/frontend/hvac-manager.js","utf8");
+const ui = {HTMLElement: class {}, window:{}, customElements:{get(){},define(){}}};
+vm.runInNewContext(source,ui);
+
+test("Chicago days include spring and autumn DST transitions",()=>{
+  for(const [date,count] of [["2026-03-08",23],["2026-11-01",25],["2026-12-18",24]]){
+    const [a,b]=ui.dayBounds(Date.parse(date+"T17:00Z"));
+    assert.equal((b-a)/3600000,count);
+  }
+});
+
+test("Older RH keeps its timestamp",()=>{
+  const data={actual:{now:"2026-12-18T18:00Z",humidity:null,quality:{humidity:"stale"}},
+    dashboard:{last:{rh:[Date.parse("2026-12-18T16:00Z")/1000,38]}}};
+  assert.match(ui.lastReading(data,"rh"),/38.0 % RH.*120 min ago.*last known, stale/);
+  assert.equal(data.actual.humidity,null);
+});
+
+test("Signed prices, planned fan, projected target and expiry",()=>{
+  const now="2026-12-18T18:00Z", end="2026-12-18T18:05Z";
+  const data={actual:{now},history:[],forecast:[{start:now,end,price:-0.04,da:0}],
+    totals:{electricity_hours:{"2026-12-18T17:00Z":{rate:-0.03}}},
+    plan:{valid_until:end,steps:[{start:now,end,demand:{target:68},action:"idle",cost:0,fan_tail_minutes:2}]}};
+  const d=ui.dailyData(data);
+  assert.equal(d.rates[0][2],-3);
+  assert.equal(d.expected[0][1],-4);
+  assert.equal(d.dayAhead[0][1],0);
+  assert.equal(d.predicted[0][2],"fan");
+  assert.equal(d.predicted[1][2],"idle");
+  assert.equal(d.predicted[0][1],12+2/60);
+  assert.equal(d.target[0][1],68);
+  data.actual.now=end;
+  assert.equal(ui.dailyData(data).predicted.length,0);
+});

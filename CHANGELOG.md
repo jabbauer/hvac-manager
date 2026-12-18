@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.0
+
+- Added a Chicago daily timeline, separate weather and humidity comparisons, and an idle heat-loss chart. Last known indoor readings stay visible with timestamps and age. Existing control freshness checks still apply.
+
 ## v0.3.1
 
 - Added an opt-in ecobee Temperature OR runtime trigger. Projections preserve observed opening stages, split energy costs at the runtime threshold and label capacity-based estimates when a fitted large-call response is missing.

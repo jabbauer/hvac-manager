@@ -124,6 +124,8 @@ class PlanStep:
     electric_cost: float | None = None
     gas_cost: float | None = None
     stage_range: tuple[float, float] | None = None
+    action: str | None = None
+    fan_tail_minutes: float = 0.0
 
 
 @dataclass(frozen=True)

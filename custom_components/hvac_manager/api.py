@@ -170,7 +170,7 @@ def view(manager):
             "retail": snap.quality.get("running"),
             "gas": "Marginal daily rates",
         }
-    rows = manager.records.history.get("observations", ())[-288:]
+    rows = manager.records.history.get("observations", ())[-320:]
     return {
         "schema_version": 1,
         "entry_id": manager.entry.entry_id,
@@ -185,6 +185,9 @@ def view(manager):
         "owned_pause": ctl.owned_pause,
         "pending": asdict(ctl.pending) if ctl.pending else None,
         "acknowledged": asdict(ctl.acknowledged) if ctl.acknowledged else None,
+        "dashboard": manager.dashboard.view(manager)
+        if getattr(manager, "dashboard", None)
+        else {},
         "history": [
             {
                 k: row.get(k)
@@ -193,6 +196,7 @@ def view(manager):
                     "air",
                     "rh",
                     "outdoor",
+                    "outdoor_rh",
                     "target",
                     "action",
                     "prediction_error",

@@ -345,6 +345,7 @@ def simulate(
                 duration = minutes(stop - start)
             hours = duration / 60
             kwh, therms = equipment_energy(requested, hours, stage, settings)
+            tail = 0.0
             if residual_run_on:
                 tail = min(duration, residual_run_on)
                 residual_run_on -= tail
@@ -457,6 +458,8 @@ def simulate(
                     ec,
                     gc,
                     stage_range,
+                    action,
+                    tail,
                 )
             )
             start = stop
