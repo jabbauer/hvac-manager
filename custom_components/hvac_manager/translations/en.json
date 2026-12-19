@@ -277,7 +277,11 @@
   "issues": {
     "masked_price": {
       "title": "Combined electricity curve contains a masked supply gap",
-      "description": "A dated raw supply interval is missing while the combined sensor reports a number. Correct the upstream template before relying on that interval."
+      "description": "Supply is unverified while the combined price is numeric. Excluded hours: {hours}. Check {source} ({reason})."
+    },
+    "price_coverage": {
+      "title": "Day-ahead electricity coverage is incomplete",
+      "description": "Check {source} for {hours} ({reason}). Unverified quotes are excluded."
     },
     "nicor": {
       "title": "Nicor component {component} could not be verified",

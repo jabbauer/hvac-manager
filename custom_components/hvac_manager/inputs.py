@@ -87,8 +87,11 @@ def ecobee_stage(now, state, heating):
     return stage, f"Ecobee stage {stage}" if stage else ECOBEE_REPORTING
 
 
+PJM_BUDGET_VERSIONS = ("2.3.1", "2.4.0b1")
+
+
 def is_pjm_v231(data):
-    return data.get("integration_version") == "2.3.1" and all(
+    return data.get("integration_version") in PJM_BUDGET_VERSIONS and all(
         key in data
         for key in ("peak_hour_active", "high_risk_day", "actual_activation_time")
     )
@@ -114,7 +117,7 @@ def pjm_activation_budget(data, now):
 def peak_report(now, state):
     """Use an HA report only for the inspected PJM Sensor provider contract."""
     data = attrs(state)
-    if data.get("integration_version") == "2.3.1" and not is_pjm_v231(data):
+    if data.get("integration_version") in PJM_BUDGET_VERSIONS and not is_pjm_v231(data):
         return "malformed PJM Sensor report"
     heartbeat = is_pjm_v231(data) and not any(key in data for key in PEAK_SUCCESS)
     quality = freshness(now, state, 30, PEAK_SUCCESS, heartbeat=heartbeat)

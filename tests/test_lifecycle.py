@@ -1,7 +1,7 @@
 """Use Home Assistant's standard custom-integration fixture."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant import loader
@@ -18,7 +18,7 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.hvac_manager import coordinator
 from custom_components.hvac_manager.api import subscribe, view
-from custom_components.hvac_manager.const import DEFAULTS, DOMAIN
+from custom_components.hvac_manager.const import CHICAGO, DEFAULTS, DOMAIN
 from custom_components.hvac_manager.coordinator import Manager
 from custom_components.hvac_manager.model import Model
 
@@ -140,9 +140,9 @@ async def test_real_shutdown_restores_history_and_model(tmp_path, monkeypatch):
         manager.learning.version = 3
         observation = {"time": datetime.now(UTC).timestamp(), "air": 70, "valid": False}
         manager.records.history.setdefault("observations", []).append(observation)
-        manager.records.history["summaries"] = {
-            "2026-11-14": {"minutes": {"heating": 5}}
-        }
+        # Keep the fixture inside the detail retention window.
+        recent_day = (datetime.now(CHICAGO).date() - timedelta(days=1)).isoformat()
+        manager.records.history["summaries"] = {recent_day: {"minutes": {"heating": 5}}}
         assert observation not in saved().get("observations", [])
         final_write = Mock()
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_FINAL_WRITE, final_write)
@@ -169,7 +169,7 @@ async def test_real_shutdown_restores_history_and_model(tmp_path, monkeypatch):
         )
         assert observation in recovered.records.history["observations"]
         assert (
-            recovered.records.history["summaries"]["2026-11-14"]["minutes"]["heating"]
+            recovered.records.history["summaries"][recent_day]["minutes"]["heating"]
             == 5
         )
         assert recovered.control.mode == "shadow"

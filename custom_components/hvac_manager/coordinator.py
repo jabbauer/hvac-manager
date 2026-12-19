@@ -29,6 +29,7 @@ from pypdf.errors import PyPdfError
 from .actuator import Actuator, commanded_echo
 from .comparison import required_horizon
 from .const import CHICAGO, DEFAULTS, DOMAIN, EQUIPMENT, POLICY, SIGNAL_SNAPSHOT
+from .coverage import validate
 from .dashboard import Dashboard
 from .ecobee import ecobee_entity, equipment_settings, imported_thresholds, peak_run_on
 from .inputs import (
@@ -67,7 +68,7 @@ from .nicor import (
 from .planner import plan as build_plan
 from .presence import Presence, ReturnPolicy
 from .providers import provider_status, supports
-from .rates import Prices, PriceTier, day_ahead, dollars, publication_slots
+from .rates import Prices, PriceTier, dollars, publication_slots
 from .recovery import (
     changed_recovery_coverage,
     search_recovery,
@@ -149,6 +150,9 @@ class Manager:
         self.gas_rows = []
         self.gas_price = None
         self.masked_price = False
+        self.coverage = None
+        self.coverage_wait = {}
+        self.coverage_issue = None
         self.records = Records(hass, entry.entry_id)
         self.control = None
         self.conditions = Conditions()
@@ -1168,6 +1172,56 @@ class Manager:
         finally:
             self.weather_task = None
 
+    def _coverage_repair(self, coverage, masked):
+        # HVAC Manager is single-entry. Reuse its existing repair key on upgrade.
+        warning = coverage["warning"] if coverage else masked
+        if (
+            coverage
+            and coverage["status"] == "combined_unverified"
+            and not warning
+            and (
+                getattr(self, "coverage_issue", None)
+                or (
+                    not getattr(self, "coverage_checked", False)
+                    and ir.async_get(self.hass).async_get_issue(DOMAIN, "masked_price")
+                )
+            )
+        ):
+            # Keep a persistent warning through the transient template refresh.
+            if not getattr(self, "coverage_checked", False):
+                self.coverage_issue = ("restored",)
+            return
+        detail = None
+        if warning:
+            missing = coverage["missing"] if coverage else []
+            times = ", ".join(
+                datetime.fromtimestamp(t, CHICAGO).strftime("%H:%M %Z") for t in missing
+            )
+            reason = coverage["status"] if coverage else "missing_supply"
+            detail = (reason, times, masked)
+        if getattr(self, "coverage_issue", None) == detail and getattr(
+            self, "coverage_checked", False
+        ):
+            return
+        if warning:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                "masked_price",
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="masked_price" if masked else "price_coverage",
+                translation_placeholders={
+                    "hours": times or "delivery day",
+                    "source": f"{self.settings.get('raw_da')} / {self.settings.get('day_ahead')}",
+                    "reason": reason.replace("_", " "),
+                },
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, "masked_price")
+        self.coverage_issue = detail
+        self.coverage_checked = True
+
     @callback
     def refresh(self):
         if self.closed:
@@ -1208,33 +1262,26 @@ class Manager:
         da_st, raw_da, rt_st = (
             state(key) for key in ("day_ahead", "raw_da", "running")
         )
-        da, masked = day_ahead(
+        da, masked, coverage, self.coverage_wait = validate(
             snapshot.now,
             attrs(da_st),
             attrs(raw_da),
             getattr(da_st, "last_updated", None),
             getattr(raw_da, "last_updated", None),
+            self.settings,
+            getattr(self, "coverage_wait", None),
         )
-        if self.settings["raw_da"] and not attrs(raw_da):
-            # The installed h23 template can publish delivery alone. Require supply
-            # coverage for this slot even when its validation sensor is unavailable.
-            for start in tuple(da):
-                if start.astimezone(CHICAGO).hour == 23:
-                    del da[start]
-                    masked = True
-        if masked != self.masked_price:
-            if masked:
-                ir.async_create_issue(
-                    self.hass,
-                    DOMAIN,
-                    "masked_price",
-                    is_fixable=False,
-                    severity=ir.IssueSeverity.WARNING,
-                    translation_key="masked_price",
-                )
-            else:
-                ir.async_delete_issue(self.hass, DOMAIN, "masked_price")
-            self.masked_price = masked
+        self.coverage = coverage
+        self.masked_price = masked
+        self._coverage_repair(coverage, masked)
+        if coverage:
+            self.prices.history = {
+                t: item
+                for t, item in self.prices.history.items()
+                if t < hour(snapshot.now)
+                or t.timestamp() not in coverage["missing"]
+                or not item[1].startswith("day-ahead")
+            }
         corrections = self.prices.ingest_supply_corrections(
             snapshot.now, attrs(rt_st).get("hourly_supply_corrections")
         )
@@ -1460,6 +1507,9 @@ class Manager:
             outdoor_fresh=outdoor_fresh,
         )
         if dashboard := getattr(self, "dashboard", None):
+            if coverage:
+                for stamp in coverage["missing"]:
+                    dashboard.quotes.pop(stamp, None)
             dashboard.observe(self.snapshot, da)
         self.experiments.observe(
             self.snapshot,
@@ -1474,6 +1524,7 @@ class Manager:
                 for stamp in corrections
             },
             outdoor_fresh,
+            coverage["missing"] if coverage else (),
         )
         self.gas_rows = select_rates(
             snapshot.now.astimezone(CHICAGO).date(),

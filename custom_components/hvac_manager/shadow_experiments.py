@@ -60,6 +60,7 @@ class ShadowEvidence:
         prices,
         finalized,
         observed_weather,
+        revoked=(),
     ):
         if not live:
             self.previous = self.thermal = self.origin = None
@@ -73,6 +74,7 @@ class ShadowEvidence:
             prices.residual,
             prices.count,
             finalized,
+            revoked=revoked,
         )
         self.price_revision += int(changed)
         now = snap.now.timestamp()

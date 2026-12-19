@@ -351,7 +351,9 @@ def validate_prices(hourly, episodes, as_of, expired=lambda: False):
     return betas, {**report, "status": "active", "reason": None}
 
 
-def collect_hour(history, now, da, running, decay, count, finalized, *, masked=False):
+def collect_hour(
+    history, now, da, running, decay, count, finalized, *, masked=False, revoked=()
+):
     """An additive archive. Existing accounting/effective tariff precedence is untouched."""
     stamp = now.timestamp()
     start = hour(now).timestamp()
@@ -363,6 +365,9 @@ def collect_hour(history, now, da, running, decay, count, finalized, *, masked=F
                 del history["hours"][key]
     rows = history["hours"]
     changed = False
+    for target in revoked:
+        if target >= start and rows.pop(str(int(target)), None) is not None:
+            changed = True
     if not masked:
         for when, price in da.items():
             target = when.timestamp()

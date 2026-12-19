@@ -277,13 +277,31 @@ def authorize_view(hass, connection, msg):
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "hvac_manager/get_snapshot",
+        vol.Optional("price_coverage"): bool,
         ENTRY: str,
     }
 )
 @callback
 def snapshot(hass, connection, msg):
     if manager := authorize_view(hass, connection, msg):
-        connection.send_result(msg["id"], view(manager))
+        payload = view(manager)
+        if msg.get("price_coverage") and (
+            coverage := getattr(manager, "coverage", None)
+        ):
+            if not all(
+                connection.user.permissions.check_entity(
+                    manager.settings[key], POLICY_READ
+                )
+                for key in ("raw_da", "day_ahead")
+                if manager.settings.get(key)
+            ):
+                connection.send_result(msg["id"], payload)
+                return
+            payload["price_coverage"] = {
+                **coverage,
+                "revision": manager.snapshot.revision,
+            }
+        connection.send_result(msg["id"], payload)
 
 
 def private_return_view(manager, now):
