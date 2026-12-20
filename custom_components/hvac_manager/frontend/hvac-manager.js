@@ -236,17 +236,38 @@ function dayBounds(now) {
   return [start,end];
 }
 
-function lastReading(data,key) {
+
+function indoorReading(data,key) {
   const air = key === "air", name = air ? "indoor" : "humidity";
   const {actual,dashboard,history} = data;
   const quality = actual.quality?.[name];
   const old = history?.findLast(r => numeric(r[key]));
   const [stamp,value] = dashboard?.last?.[key] ?? [old?.time,old?.[key]];
   const v = actual[name] ?? value;
-  if (!numeric(v)) return "Unavailable";
+  if (!numeric(v)) return {value:"Unavailable", report:"No reading"};
   const age = Math.max(0,Math.floor((ms(actual.now)-ms(stamp))/60000));
-  const when = numeric(age) ? ` · ${labelTime(ms(stamp))} (${age} min ago)` : "";
-  return `${fixed(v)} ${air ? "°F" : "% RH"}${when}${actual[name]==null || (quality && quality !== "fresh") ? ` · last known, ${quality==="fresh" ? "invalid" : quality || "missing"}` : ""}`;
+  const when = numeric(age) ? `${labelTime(ms(stamp))} (${age} min ago)` : "Report time unknown";
+  const stale = actual[name]==null || (quality && quality !== "fresh");
+  return {
+    value:`${fixed(v)} ${air ? "°F" : "% RH"}`,
+    report:when + (stale ? ` · last known, ${quality==="fresh" ? "invalid" : quality || "missing"}` : ""),
+    stale:!!stale
+  };
+}
+
+function lastReading(data,key) {
+  const reading = indoorReading(data,key);
+  return `${reading.value} · ${reading.report}`;
+}
+
+function projectionLabel(day) {
+  if (!day.ahead.length) return "unavailable";
+  let end = day.at;
+  for (const [a,b] of day.ahead.map(day.span)) {
+    if (Math.abs(a-end)>1e-6 || b<=a) return "partial";
+    end=b;
+  }
+  return end===day.n ? "to midnight" : `to ${chicago.format(new Date(day.start+end*HOUR)).split(", ").pop()}`;
 }
 
 function dailyData(data) {
@@ -302,29 +323,86 @@ function dailyData(data) {
 }
 
 const dayStyle = `
-#charts {--blue:#0076cc;--purple:#7844cd;--heat:#c54b0b;--green:#008578;--gray:#55728e;
-  --muted:var(--secondary-text-color,#526677);--line:var(--divider-color,#d5e2ea);
-  --tint:color-mix(in srgb,var(--blue) 7%,transparent);font-variant-numeric:tabular-nums}
-#charts.dark {--blue:#69bcff;--purple:#c7a1ff;--heat:#ff975b;--green:#4dd6c7;--gray:#a2b8ca;--muted:var(--secondary-text-color,#bbb)}
-#charts nav,#charts .strip,#charts .readout,#charts .key,#charts .heading {display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px}
-#charts nav {border-bottom:1px solid var(--line);margin:4px 0 12px}
-#charts button {border:0;background:transparent;margin:0;padding:10px 5px;border-radius:0;border-bottom:3px solid transparent}
-#charts button[aria-pressed=true]{color:var(--blue);border-color:currentColor;font-weight:600}
-#charts section {padding:clamp(10px,2vw,20px);border-radius:14px}
-#charts .heading {justify-content:space-between;margin:10px 0 3px;gap:5px}
-#charts .strip {margin:10px 0 14px;gap:9px 24px}
-#charts .strip b {display:block;font-size:1.48em;margin-top:3px;font-weight:500}
-#charts small,#charts .key,#charts .note {color:var(--muted);font-size:.87em}
-#charts .readout {background:var(--tint);padding:11px;border-radius:8px;justify-content:space-between;font-size:.93em}
+main {
+  --ink:light-dark(#16334a,#eef6ff); --muted:light-dark(#526a7e,#bbccdd);
+  --paper:light-dark(#fff,#1b2530); --page:light-dark(#eff4f8,#121b24);
+  --line:light-dark(#dae4ec,#354654); --tint:light-dark(#eef6fc,#20384e);
+  --blue:light-dark(#006dc7,#71bdff); --green:light-dark(#008477,#58d8bf);
+  --purple:light-dark(#7942c8,#c1a2ff); --heat:light-dark(#bd580d,#ffaf62);
+  --gray:light-dark(#55728e,#a2b8ca);
+  color:var(--ink); background:var(--page); font:14px/1.42 "Segoe UI",Arial,sans-serif;
+  font-variant-numeric:tabular-nums; padding:0 0 15px; border-radius:14px;
+  container-type:inline-size; overflow:clip; overflow-wrap:anywhere;
+}
+main * {box-sizing:border-box}
+main h1,main h2 {font:600 17px/1.32 "Segoe UI",Arial,sans-serif}
+main h3 {font-size:14px}
+main section,main form,main .banner,main>details {
+  border:1px solid var(--line); border-radius:15px; background:var(--paper); padding:18px; margin:0;
+}
+main>details,#charts section,main .banner {margin:11px 15px 0}
+main>details {padding:0}
+main>details>summary {padding:15px 18px;cursor:pointer;font-weight:600;color:var(--ink)}
+main>details>summary::marker {color:var(--blue)}
+main>details>div {padding:0 12px 12px}
+main>details section,main>details form {border-radius:10px;padding:12px;margin:0 0 10px}
+main>details .grid {gap:0 10px}
+main>details:not(#plot-options):has(>div:empty),#return-options:not(:has(section)),main .message:empty {display:none}
+main .message {margin:10px 15px}
+main .banner {border-left:5px solid var(--heat)}
+main .fault {border-color:var(--error-color,#ce3232)}
+main dt,main .muted {color:var(--muted)}
+main dd {margin:0}
+main td,main th {border-color:var(--line)}
+main button,main input,main select {
+  color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:7px;
+}
+main button {color:var(--blue);font-weight:500}
+main :focus-visible {outline:2px solid var(--blue);outline-offset:2px}
+main button:hover,main summary:hover {color:var(--blue);background:var(--tint)}
+#charts header {background:var(--paper);border-bottom:1px solid var(--line);padding:15px 20px 0}
+#charts .top,#charts .title,#charts nav,#charts .strip,#charts .readout,#charts .key,#charts .heading {
+  display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;
+}
+#charts .top,#charts .heading,#charts .readout {justify-content:space-between}
+#charts .title {gap:8px}
+#charts h1,#charts h2 {margin:0}
+#charts .logo {width:21px;height:21px;color:var(--blue)}
+#charts .badge {padding:4px 9px;font:600 12px/1.4 "Segoe UI",Arial,sans-serif;color:var(--green);
+  background:color-mix(in srgb,var(--green) 10%,transparent);border-radius:20px}
+#charts nav {margin-top:10px}
+#charts button {margin:0;border:0;background:transparent;color:var(--muted);padding:11px 3px;border-radius:0;border-bottom:3px solid transparent}
+#charts button[aria-pressed=true] {color:var(--blue);border-color:currentColor;font-weight:600}
+#charts section {margin-top:16px}
+#charts .heading {margin:14px 0 3px;gap:5px}
+#charts .strip {margin:12px 0 6px;gap:14px 36px}
+#charts .strip b {display:block;font-size:24px;font-weight:500;letter-spacing:-.6px;line-height:1.35}
+#charts small,#charts .key,#charts .note {color:var(--muted);font-size:12px}
+#charts .readout {background:var(--tint);padding:10px 12px;border-radius:9px;font-size:13px;margin-top:12px}
+#charts .readout span:first-child {font-weight:600;color:var(--blue)}
 #charts .key {gap:5px 12px}
-#charts i {display:inline-block;width:15px;vertical-align:middle;margin-right:4px;border-top:3px solid}
+#charts i {display:inline-block;width:16px;vertical-align:middle;margin-right:4px;border-top:3px solid}
 #charts .twins {display:grid;gap:12px 24px;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))}
 #charts .graph {min-width:0}
 #charts svg {touch-action:pan-y;overflow:visible}
+#charts [data-plot] {cursor:crosshair}
 #charts text {fill:var(--muted);font-size:11px}
-#charts label {display:flex;align-items:center;margin-top:8px}
-#charts input {flex:1;min-width:60px;accent-color:var(--blue)}
+#charts label {display:flex;align-items:center;margin:10px 0;gap:12px;color:var(--muted);font-size:13px}
+#charts input {flex:1;min-width:50px;accent-color:var(--blue)}
 #charts .note {line-height:1.55;margin:7px 0 0}
+@container(max-width:580px){
+  #charts header {padding:12px 10px 0}
+  #charts section,main .banner,main>details {margin:9px 9px 0}
+  #charts section,main>details>summary {padding:12px}
+  #charts .strip {gap:9px 19px}
+  #charts .strip b {font-size:20px}
+  #charts .strip>div {flex:1 1 107px}
+  #charts nav {gap:8px}
+  #charts nav button {font-size:13px}
+  #charts .readout {gap:6px 12px}
+  main>details>div {padding:0 6px 6px}
+}
+@media(pointer:coarse){main button,main input,main select,main summary{min-height:44px}}
 `;
 
 const paint = color => `var(--${color})`;
@@ -404,13 +482,25 @@ function dayPanel(view,container) {
   const duration=m=>`${Math.floor(Math.round(m)/60)}h ${Math.round(m)%60}m`;
   const cool=actual.thermostat.mode==="cool", action=cool?"cooling":"heating", verb=cool?"cool":"heat";
   const before=runtime(d.actions,0,at), after=runtime(d.predicted,at,n);
-  const stats=`<div class="strip"><div><small>Observed ${verb}</small><b>${before?duration(runtime(d.actions,0,at,action)):"—"}</b></div>
-    <div><small>Planned ${verb}</small><b>${after?duration(runtime(d.predicted,at,n,action)):"—"}</b></div>
-    <div><small>Planned gas + electric</small><b>${numeric(d.total)?`$${fixed(d.total,2)}`:"—"}</b></div></div>`;
+
+  const air=indoorReading(data,"air"), rh=indoorReading(data,"rh");
+  const stamp=`<p class="note">Last reported · Room ${escape(air.report)} &nbsp; / &nbsp; Humidity ${escape(rh.report)}</p>`;
+  const range=projectionLabel(d);
+  const scenario=data.mode==="shadow"?"Shadow":"Planned";
+  const capital=s=>s.charAt(0).toUpperCase()+s.slice(1);
+  const nowBadge=`<span class="badge">Now · ${escape(actual.thermostat.action ?? "unavailable")}</span>`;
+  const metric=(label,value)=>`<div><small>${escape(label)}</small><b>${escape(value)}</b></div>`;
+  const stats=`<div class="strip">
+    ${metric(air.stale?"Indoor · last known":"Indoor",air.value)}
+    ${metric(rh.stale?"Humidity · last known":"Humidity",rh.value)}
+    ${metric(`${capital(verb)} so far`,before?duration(runtime(d.actions,0,at,action)):"—")}
+    ${metric(`${scenario} ${verb} ${range}`,after?duration(runtime(d.predicted,at,n,action)):"—")}
+    ${metric(`${scenario} cost ${range}`,numeric(d.total)?`$${fixed(d.total,2)}`:"—")}
+  </div>${stamp}`;
   const inspect=`<div class="readout" aria-live="polite"></div>`;
   let body="";
   if(page==="Today"){
-    body=`<h2>${cool?"Cooling":"Heating"} plan</h2>${stats}${inspect}`+
+    body=`<div class="top"><h2>${cool?"Cooling":"Heating"} plan</h2>${nowBadge}</div>${stats}${inspect}`+
       graph("Indoor temperature · °F",[line("Room","blue",observed("air")),line("Target","purple",observed("target")),
         line("Predicted","blue",projected("temperature"),true),line("Planned target","purple",d.target,true)])+
       graph("Equipment",[],{equipment:true,keys:[line("Heat","heat"),line("Cool","blue"),line("Fan","gray"),line("Idle / off","line"),line("Planned","heat",[],true)]})+
@@ -423,17 +513,30 @@ function dayPanel(view,container) {
     <p class="note">Last 30 days, up to 400 idle periods. Positive values mean cooling. Each point uses the last 10–60 minutes after skipping the first interval. ${curve.length?"The line holds building mass at the selected room temperature and assumes no solar gain. Points use actual room temperatures.":"No learned heating curve available."}</p>`;
   } else {
     const compare=(title,key,rows)=>graph(title,[line("Observed","blue",observed(key)),line("Forecast","green",rows,true)]);
-    body=inspect+`<div class="twins">`+compare("Indoor · °F","air",projected("temperature"))+compare("Outdoor · °F","outdoor",weather("temperature"))+
+    body=`<div class="top"><h2>Conditions</h2>${nowBadge}</div>${stamp}`+inspect+`<div class="twins">`+compare("Indoor · °F","air",projected("temperature"))+compare("Outdoor · °F","outdoor",weather("temperature"))+
       compare("Indoor humidity · %","rh",projected("humidity"))+compare("Outdoor humidity · %","outdoor_rh",weather("humidity"))+
       compare("Wind · mph","wind",weather("wind"))+graph("Rain · previous hour, mm",[line("Observed","blue",observed("rain"))],{zero:true})+
       graph("Precipitation probability · %",[line("Forecast","green",weather("precipitation"),true)],{zero:true})+`</div>`;
   }
-  container.classList.toggle("dark",!!view.ha?.themes?.darkMode);
-  container.innerHTML=`<div class="heading"><strong>${escape(data.mode)} · ${escape(actual.thermostat.action)}</strong><small>${labelTime(ms(actual.now))} · Chicago</small></div>
-    <div class="note">Last reported · ${escape(lastReading(data,"air"))} &nbsp; / &nbsp; ${escape(lastReading(data,"rh"))}</div>
-    <nav>${["Today","Conditions","Heat loss"].map(p=>`<button data-page="${p}" aria-pressed="${page===p}">${p}</button>`).join("")}</nav>
+
+  const focused=view.shadowRoot.activeElement;
+  const restore=focused?.dataset?.page ? `[data-page="${focused.dataset.page}"]` :
+    focused?.dataset?.ref ? `[data-ref="${focused.dataset.ref}"]` :
+    focused?.type==="range" && container.contains(focused) ? 'input[type="range"]' : null;
+  const header=`<header>
+    <div class="top">
+      <div class="title">
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="logo"><path d="M9 14V5a3 3 0 016 0v9a5 5 0 11-6 0Z M12 8v10" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="18" r="2" fill="currentColor"/></svg>
+        <h1>HVAC Manager</h1><span class="badge">${escape(capital(data.mode))}</span>
+      </div>
+      <small>${labelTime(ms(actual.now))} · Chicago</small>
+    </div>
+    <nav aria-label="HVAC views">${["Today","Conditions","Heat loss"].map(p=>`<button type="button" data-page="${p}" aria-pressed="${page===p}">${p}</button>`).join("")}</nav>
+  </header>`;
+  container.innerHTML=`${header}
     <section>${body}${loss?"":`<label>Hour <input type="range" min="0" max="${n-1}" value="${d.selected}"><output></output></label>
     <p class="note">Shaded area shows projections. ${d.peaks.length?"Orange marks peak protection. ":""}${after?"":"No current equipment plan. "}${page==="Today"?`Equipment coverage · ${duration(before)} observed, ${duration(after)} planned. Targets are model values. Past prices are combined estimates and may be provisional. Day-ahead dots show available quotes.`:"HomeKit readings hold until changed. Gaps indicate missing data. Weather forecasts start next hour."}</p>`}</section>`;
+  if (restore) container.querySelector(restore)?.focus({preventScroll:true});
   const redraw=()=>dayPanel(view,container);
   container.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{view.pageName=b.dataset.page;redraw();});
   container.querySelectorAll("[data-ref]").forEach(b=>b.onclick=()=>{view.reference=+b.dataset.ref;redraw();});
@@ -639,10 +742,20 @@ class HVACManagerView extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({mode: "open"});
-    this.shadowRoot.innerHTML = `<style>${styles}${dayStyle}</style><main><h1>HVAC Manager</h1>
-      <div id="data" aria-live="off">Connecting to Home Assistant…</div>
-      <div id="return-learning"></div><div id="legacy"></div><div id="details"></div>
-      <div id="actions"></div><p class="message" role="status"></p></main>`;
+    this.shadowRoot.innerHTML = `<style>${styles}${dayStyle}</style><main>
+      <div id="alerts" aria-live="polite">Connecting to Home Assistant…</div>
+      <div id="charts"></div>
+      <details><summary>Thermostat, costs and recovery</summary><div id="data"></div></details>
+      <details><summary>Controls · Hold, ready by and resume</summary><div id="actions"></div></details>
+      <p class="message" role="status"></p>
+      <details id="return-options"><summary>Return learning</summary><div id="return-learning"></div></details>
+      <details><summary>Peak intervals, inputs and rates</summary><div id="details"></div></details>
+      <details id="plot-options" hidden><summary>Detailed charts · Plotly</summary><div id="legacy"></div></details>
+    </main>`;
+    const extra = this.shadowRoot.querySelector("#plot-options");
+    extra.ontoggle = () => {
+      if (extra.open && this.data) this.renderCharts(chartData(this.data));
+    };
     this.shadowRoot.addEventListener("submit", (event) => this.submit(event));
     this.shadowRoot.addEventListener("click", (event) => this.click(event));
   }
@@ -670,6 +783,7 @@ class HVACManagerView extends HTMLElement {
       this.renderReturnLearning();
     }
     this.ha = value;
+    this.shadowRoot.querySelector("main").style?.setProperty("color-scheme", value.themes?.darkMode ? "dark" : "light");
     this.connect();
   }
   set panel(value) { this.entryId = value?.config?.entry_id; }
@@ -690,14 +804,13 @@ class HVACManagerView extends HTMLElement {
     try {
       const unsubscribe = await this.ha.connection.subscribeMessage((data) => {
         if ((this.generation || 0) !== generation) return;
-        if (data.schema_version !== 1) {
-          this.shadowRoot.querySelector("#data").textContent = "HVAC Manager view version is unsupported.";
-          return;
-        }
-        if (data.unavailable) {
+        if (data.schema_version !== 1 || data.unavailable) {
           this.data = null;
           this.formKey = null;
-          this.shadowRoot.querySelector("#data").textContent = "HVAC Manager is temporarily unavailable.";
+          this.shadowRoot.querySelector("#alerts").textContent = data.unavailable ?
+            "HVAC Manager is temporarily unavailable." : "HVAC Manager view version is unsupported.";
+          this.shadowRoot.querySelector("#data").replaceChildren();
+          this.shadowRoot.querySelector("#plot-options").hidden = true;
           this.returnStatus = null;
           this.returnUpdateAt = null;
           this.returnBusy = false;
@@ -717,7 +830,14 @@ class HVACManagerView extends HTMLElement {
       else this.unsubscribe = unsubscribe;
     } catch (error) {
       if ((this.generation || 0) !== generation) return;
-      this.shadowRoot.querySelector("#data").textContent = error.message;
+      this.shadowRoot.querySelector("#alerts").textContent = error.message;
+      this.data = null;
+      this.formKey = null;
+      this.clearCharts();
+      this.shadowRoot.querySelector("#plot-options").hidden = true;
+      for (const id of ["#data", "#details", "#actions", "#return-learning"]) {
+        this.shadowRoot.querySelector(id).replaceChildren();
+      }
       this.connected = false;
     }
   }
@@ -819,7 +939,10 @@ class HVACManagerView extends HTMLElement {
   renderCharts(data) {
     dayPanel(this,this.shadowRoot.querySelector("#charts"));
     const container = this.shadowRoot.querySelector("#legacy");
+    const extra = this.shadowRoot.querySelector("#plot-options");
+    extra.hidden = this.chartEngine !== "plotly" || this.plotlyFailed === true || !customElements.get("plotly-graph");
     if (this.chartEngine === "plotly" && !this.plotlyFailed) {
+      if (!extra.open && !extra.hidden) return;
       if (customElements.get("plotly-graph")) {
         const hass = {...this.ha, hvacManagerChart: plotlyData(data)};
         if (this.plotly) {
@@ -910,14 +1033,17 @@ class HVACManagerView extends HTMLElement {
       return [`Stage ${stage} observed warming`,
         `${fixed(stats.median_rise_per_hour)} °F/h median · ${stats.windows} ${stats.windows === 1 ? "window" : "windows"} · ${outdoors} °F outdoors`];
     });
-    this.shadowRoot.querySelector("#data").innerHTML = `
+    this.shadowRoot.querySelector("#alerts").innerHTML = `
+      ${manualOff ? '<div class="banner" role="alert">Manual Off is active. Open Controls to resume.</div>' : ""}
+      ${this.data.owned_pause ? '<div class="banner">HVAC Manager has paused operation.</div>' : ""}
       ${fault ? `<div class="banner fault" role="alert">${escape(fault)}</div>` : ""}
       ${active ? `<div class="banner" role="alert">Mandatory peak · temperature protection is suspended during
         mandatory curtailment. ${mode === "automatic" && commissioning.peak_verified ?
           "Off is requested." : "Peak control is inactive in the current commissioning state."}</div>` : ""}
       ${plan?.violations?.[2] > 0 ? `<div class="banner" role="alert">
         A planned peak is predicted to exceed the 65–86 °F outer range.</div>` : ""}
-      <div id="charts"></div>
+    `;
+    this.shadowRoot.querySelector("#data").innerHTML = `
       <div class="grid"><section><h2>Thermostat</h2><dl>${list([
         ["Controller", mode + " · " + status], ["Actual mode / action", `${ac.mode} / ${ac.action ?? "unavailable"}`],
         ...(presence && presence.state !== "disabled" ? [

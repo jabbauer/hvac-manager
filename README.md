@@ -93,7 +93,9 @@ type: custom:hvac-manager-card
 
 The panel reads up to 26 hours of Recorder history at startup and collects changes while running. Without Recorder, coverage starts as data arrives. No dashboard observation or selection is used to train the model or command equipment.
 
-If Plotly Graph Card is already installed as a Lovelace resource, use `custom:hvac-manager-plotly-card` for aligned, interactive charts of the live snapshot. The card falls back to bundled charts if Plotly is unavailable. If a browser keeps loading an older manager asset after an update, add `/hvac_manager_assets/hvac-manager.js?v=<release-or-build>` as a JavaScript module in Dashboard Resources. Change the query value to load a new asset version.
+The sidebar and both card types share the Grid Watch layout. The mode badge and current equipment action show live status. Shadow runtime and cost cover the remaining simulation through the time shown. Expand the sections below the charts for controls, costs, return learning when authorized, and input diagnostics.
+
+If Plotly Graph Card is already installed as a Lovelace resource, use `custom:hvac-manager-plotly-card` and expand **Detailed charts · Plotly** for aligned, interactive charts of the live snapshot. The card falls back to bundled charts if Plotly is unavailable. If a browser keeps loading an older manager asset after an update, add `/hvac_manager_assets/hvac-manager.js?v=<release-or-build>` as a JavaScript module in Dashboard Resources. Change the query value to load a new asset version.
 
 ## Commissioning
 

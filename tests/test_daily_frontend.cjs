@@ -36,3 +36,26 @@ test("Signed prices, planned fan, projected target and expiry",()=>{
   data.actual.now=end;
   assert.equal(ui.dailyData(data).predicted.length,0);
 });
+
+test("Summary distinguishes complete, partial and missing simulation coverage",()=>{
+  const day={start:Date.parse("2026-12-19T06:00Z"), at:13,n:24,span:row=>row,ahead:[]};
+  assert.equal(ui.projectionLabel(day),"unavailable");
+  day.ahead=[[13,14],[14,24]];
+  assert.equal(ui.projectionLabel(day),"to midnight");
+  day.ahead=[[13,14],[15,24]];
+  assert.equal(ui.projectionLabel(day),"partial");
+  day.ahead=[[13,14.5]];
+  assert.equal(ui.projectionLabel(day),"to 2:30 PM");
+});
+
+test("Indoor summary flags held values while keeping a measured zero",()=>{
+  const data={actual:{now:"2026-12-19T19:00Z",humidity:0,quality:{humidity:"fresh"}}};
+  assert.equal(ui.indoorReading(data,"rh").value,"0.0 % RH");
+  assert.equal(ui.indoorReading(data,"rh").stale,false);
+  data.actual.humidity=null;
+  assert.equal(ui.indoorReading(data,"rh").value,"Unavailable");
+  data.dashboard={last:{rh:[Date.parse("2026-12-19T17:00Z")/1000,42]}};
+  data.actual.quality.humidity="stale";
+  assert.equal(ui.indoorReading(data,"rh").stale,true);
+  assert.match(ui.indoorReading(data,"rh").report,/120 min ago.*last known, stale/);
+});
