@@ -97,6 +97,20 @@ The sidebar and both card types share the Grid Watch layout. The mode badge and 
 
 If Plotly Graph Card is already installed as a Lovelace resource, use `custom:hvac-manager-plotly-card` and expand **Detailed charts · Plotly** for aligned, interactive charts of the live snapshot. The card falls back to bundled charts if Plotly is unavailable. If a browser keeps loading an older manager asset after an update, add `/hvac_manager_assets/hvac-manager.js?v=<release-or-build>` as a JavaScript module in Dashboard Resources. Change the query value to load a new asset version.
 
+### Performance (development branch)
+
+The **Performance** tab compares the original Shadow plan with subsequent indoor readings over approximately 30, 60 and 180 minutes. Each forecast uses the nearest simulated endpoint within 2½ minutes of its stated horizon. The unchanged-temperature baseline uses the same observation windows. Positive bias means the model predicted a warmer room than measured.
+
+Only the first usable plan per UTC quarter hour is sampled. A later replan cannot replace its predictions. The observation must arrive within one minute after the endpoint. A cumulative equipment mismatch over one minute, unverified heating stages, open or unknown doors, observation gaps over two minutes or leaving Shadow prevent scoring. Overlapping forecasts share observations. A small matched subset can overrepresent idle operation, especially when cloud stage reports lag local heating calls.
+
+The existing history store retains daily aggregates for 30 Chicago dates. Saved unfinished forecasts count as interrupted after a restart. Existing history cannot populate the tab retroactively. The scores do not train the model, change equipment commands or establish realized savings.
+
+### Offline cooling experiment
+
+The development-only `cooling_replay.replay` function has no Home Assistant service or live planning hook. It compares a fixed occupied target with up to 32 precooling schedules on nominal and conservative paths. It requires a designated event and as-of timestamps for all prices, with six hours of post-event coverage. The example tests use synthetic weather, equipment and pricing. They do not establish the home's cooling capacity, electrical draw, dehumidification or achievable savings.
+
+Run `python -m pytest tests/test_performance.py tests/test_cooling_replay.py` in the integration test environment. Use `node --test tests/test_daily_frontend.cjs` for the tab's empty, partial and zero-error states.
+
 ## Commissioning
 
 **Configure → Household presence** offers phone, occupancy, either-source and guarded modes. Choose residents and exclude linked devices that should leave their presence unchanged. Motion can confirm someone is home. A quiet motion sensor cannot confirm vacancy. A guest override cancels a Shadow away proposal immediately, as does home evidence.
