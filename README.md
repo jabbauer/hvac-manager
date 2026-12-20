@@ -198,6 +198,27 @@ Upgrade the existing entry through HACS or replace the entire integration direct
 
 To roll back to v0.1.5, stop Home Assistant. Replace the entire integration directory with `custom_components/hvac_manager/` from the v0.1.5 release. Restore the pre-upgrade backup from the same version, including the original `.storage` content, or use Home Assistant's full backup restore to restore both together. Restore the backup directory as a complete set so Stores created during the upgrade are removed along with the upgraded data. Start Home Assistant, reload the browser, and verify the integration version, entry, existing mode, saved history, and peak status. A full backup restore also reverts other changes made after the backup. Preserve a separate copy of the upgraded data if needed for private diagnostics. The v0.1.5 code should be paired with its pre-upgrade Stores.
 
+## Shadow forecast evidence
+
+The Performance tab compares each frozen forecast with a second prediction that the room stays at its initial temperature. Read the matched count and active share before interpreting the errors. A passive match contains no matched compressor or burner operation. Cooling uses the observed action. Heating requires the paired ecobee stage, so cloud delay can exclude short calls disproportionately.
+
+Each observed UTC quarter with a finite Shadow indoor reading counts once. Missing forecasts appear separately at 30, 60 and 180 minutes. The current quarter can still acquire its first forecast. Offline periods are outside the denominator. A restart marks saved in-flight windows incomplete. The local history keeps model versions by origin, a fingerprint of configuration and 30 Chicago dates. Changed settings start a fresh cohort. The snapshot exposes meteorological seasons in `performance_seasons`.
+
+## Offline cooling experiments
+
+Run from the repository root with the Home Assistant test dependencies installed. The example has invented conditions and prices. Neither command connects to Home Assistant.
+
+```sh
+python -m custom_components.hvac_manager.cooling_lab report tests/synthetic_summer.json
+python -m custom_components.hvac_manager.cooling_lab import-rollups sensor.example_temperature sensor.example_humidity F ../recorder.json > ../hourly.private.json
+```
+
+The import reads the result object from Recorder statistics_during_period with hourly start and end in epoch milliseconds and mean values. Specify F or C. Output drops entity IDs and includes UTC boundaries, relative humidity in percent and quality. Unknown availability remains null. Keep both files outside Git. These hourly observations cannot establish compressor runtime or forecast availability.
+
+For a frozen scenario, copy the [synthetic case](tests/synthetic_summer.json) outside Git. Set kind to `as_of` only with verified decision-time evidence. Use explicit timestamp offsets. Supply the elapsed minutes of the current continuous action, effective minimum on and off times in minutes, verified blower allowance, fixed electrical draw in kW and comfort limits. Only set unrestricted true when doors are closed and no holds, readiness requests or manual overrides apply. Use hourly signed supply and delivery in dollars per kWh. The availability time must cover both components. Include weather issue and retrieval times. Each declaration needs declared, protect_from, start and end timestamps and may include released. A future release cannot remove current protection.
+
+The lab tests up to 32 schedules against occupied cooling with six hours of recovery. Each solver reports costs in dollars, recovery kWh, starts, runtime in minutes and rejection reasons. The common choice maximizes the least saving across nominal and conservative paths at both one-minute and five-minute resolution. A schedule must pass both solvers, including timing, humidity, equivalent terminal state and the five-minute cost floor. An unavailable reference suppresses the comparison. These are conditional estimates with fixed power and assumed thermal response. They do not establish household savings, scenario probabilities or permission to control equipment.
+
 ## Validate locally
 
 An orderly Home Assistant shutdown saves the control state, learning, model, observation history, and rates before completion. Completed fits and committed preference changes are saved promptly. The manager schedules a new plan from fresh inputs after restart. An abrupt power loss can lose observations since the last successful checkpoint, normally up to 15 minutes.

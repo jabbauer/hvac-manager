@@ -1,17 +1,22 @@
 """Synthetic summer cases only. No household readings or equipment writes."""
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
 from custom_components.hvac_manager import cooling_replay as lab
 from custom_components.hvac_manager.const import POLICY
+from custom_components.hvac_manager.cooling_lab import report, rollups, utc
 from custom_components.hvac_manager.inputs import HOUR, MINUTE
 from custom_components.hvac_manager.model import Building, Model
 from custom_components.hvac_manager.types import (
+    Demand,
     ForecastSlot,
     Peak,
+    PlanStep,
     Snapshot,
     Thermostat,
 )
@@ -144,3 +149,201 @@ def test_damp_outdoor_air_and_failed_recovery_are_not_certified():
         == "reference_not_comparable"
     )
     assert run(settings={**EQUIPMENT, "action_minutes": None}).selected is None
+
+
+def scenario():
+    return json.loads(Path(__file__).with_name("synthetic_summer.json").read_text())
+
+
+def test_rollups_remove_identity_and_preserve_repeated_hour():
+    t = utc("2026-11-01T01:00:00-05:00")
+    assert t + HOUR == utc("2026-11-01T01:00:00-06:00")
+    first = int(t.timestamp() * 1000)
+    row = {"start": first, "end": first + 3600000, "mean": 20, "name": "private"}
+    data = {
+        "sensor.private": [row, dict(row, start=first + 3600000, end=first + 7200000)],
+        "rh": [row],
+    }
+    result = rollups(data, "sensor.private", "rh", "C")
+    assert "private" not in str(result)
+    a, b = result["hours"]
+    assert a["indoor_f"] == 68 and a["end"] == b["start"]
+    assert b["quality"] == "partial" and b["available_at"] is None
+    with pytest.raises(ValueError):
+        report(result)
+    data["rh"].append(row)
+    with pytest.raises(ValueError):
+        rollups(data, "sensor.private", "rh", "F")
+    with pytest.raises(ValueError):
+        utc("2026-11-01T01:00:00")
+
+
+def test_report_rejects_missing_delivery_and_weather_issue():
+    for field in ("delivery", "weather_issue"):
+        case = scenario()
+        del case["hours"][8][field]
+        assert report(case)["common_choice"]["status"] == "unavailable"
+
+
+def test_independent_transition_checks_and_native_off_time():
+    def segment(a, b, active):
+        return PlanStep(
+            NOW + a * MINUTE,
+            NOW + b * MINUTE,
+            Demand("cool"),
+            76,
+            45,
+            runtime=b - a if active else 0,
+        )
+
+    for actions in [
+        [segment(0, 4, True), segment(4, 5, False)],
+        [segment(0, 5, True), segment(5, 9, False), segment(9, 10, True)],
+    ]:
+        assert not lab.timing_ok(actions, SNAP, EQUIPMENT)
+    lock = {
+        **EQUIPMENT,
+        "action_minutes": 1,
+        "ecobee_thresholds": {"compressor_min_cycle_off_time": 600},
+    }
+    assert not lab.timing_ok([segment(0, 8, False), segment(8, 12, True)], SNAP, lock)
+    assert lab.timing_ok([segment(0, 9, False), segment(9, 12, True)], SNAP, lock)
+    protected = replace(
+        SNAP,
+        peaks=(
+            Peak("p", NOW + 10 * MINUTE, NOW + HOUR, NOW + 7 * MINUTE, ("pjm",), NOW),
+        ),
+    )
+    assert not lab.timing_ok([segment(0, 6, True)], protected, EQUIPMENT)
+    assert (
+        run(
+            settings=dict(
+                lock, ecobee_thresholds={"compressor_min_cycle_off_time": None}
+            )
+        ).selected
+        is None
+    )
+
+
+def test_small_grid_oracle_including_six_hour_tail():
+    # Independently construct schedules and integrate signed energy by hour.
+    start = NOW + 30 * MINUTE
+    end = NOW + 2 * HOUR
+    grid = [NOW + i * 15 * MINUTE for i in range(33)]
+    result = lab.replay(SNAP, MODEL, EQUIPMENT, (71, 82), start, end, 76, AS_OF)
+    assert result.evaluated == 5
+
+    def paths(n, d):
+        demands = [
+            Demand("cool", 76 - d, reason="preparation")
+            if 2 - n <= i < 2
+            else Demand("cool", 76)
+            for i in range(32)
+        ]
+        return [
+            lab.simulate(
+                SNAP,
+                grid,
+                demands,
+                MODEL,
+                EQUIPMENT,
+                {},
+                (71, 82),
+                conservative=c,
+                exact_timers=True,
+            )
+            for c in (False, True)
+        ]
+
+    def charge(path):
+        return sum(
+            s.runtime / 60 * 3.2 * SLOTS[int((s.start - NOW) / HOUR)].price
+            for s in path.steps
+        )
+
+    refs = paths(0, 0)
+    best = (0, 0, 0)
+    for n in (1, 2):
+        for d in (1, 2):
+            pair = paths(n, d)
+            if any(
+                any(p.violations)
+                or not p.equipment_ok
+                or any(s.humidity > 60 for s in p.steps)
+                or not lab.equivalent(p.end, b.end)
+                for p, b in zip(pair, refs, strict=True)
+            ):
+                continue
+            saving = min(charge(b) - charge(p) for p, b in zip(pair, refs, strict=True))
+            if saving > max(3.2 * 0.6 / 12, best[0]) + 1e-9:
+                best = (saving, n * 15, d)
+    assert result.selected.minimum_savings == pytest.approx(best[0])
+    assert (result.selected.lead_minutes, result.selected.offset_f) == best[1:]
+
+
+def test_shared_selection_and_cost_decomposition_after_release():
+    data = scenario()
+    p = dict(
+        start=START.isoformat(),
+        end=END.isoformat(),
+        protect_from=(START - 10 * MINUTE).isoformat(),
+        declared=(NOW - HOUR).isoformat(),
+        released=NOW.isoformat(),
+    )
+    data["declarations"] = [p]
+    result = report(data)
+    assert not result["same_selection"]
+    common = result["common_choice"]
+    assert (common["lead_minutes"], common["offset_f"]) == (180, 2)
+    savings = []
+    for k, rows in result["by_step_minutes"].items():
+        candidate = common["by_step_minutes"][k]
+        assert candidate["nominal"]["recovery_kwh"] > 0
+        for path in ("nominal", "conservative"):
+            costs = candidate[path]
+            assert sum(
+                costs[name + "_cost"] for name in ("before", "event", "recovery")
+            ) == pytest.approx(candidate[path + "_cost"])
+            savings.append(
+                rows["reference"][path + "_cost"] - candidate[path + "_cost"]
+            )
+    assert common["minimum_savings"] == pytest.approx(min(savings))
+    assert min(savings) > 0.16
+
+
+def test_overlapping_mandatory_events_are_not_double_counted():
+    p = Peak("p", START, END, START - 10 * MINUTE, ("pjm",), NOW)
+    other = replace(
+        p,
+        id="c",
+        sources=("comed",),
+        start=START + 15 * MINUTE,
+        protect_from=START + 5 * MINUTE,
+    )
+    result = run(replace(SNAP, peaks=(p, other)))
+    assert result.reference and result.reference.nominal.event_cost == 0
+    assert result.selected.conservative.event_cost == 0
+
+
+def test_rebound_reverses_apparent_event_saving(monkeypatch):
+    slots = tuple(replace(s, price=3.0) if i == 6 else s for i, s in enumerate(SLOTS))
+    simulated = []
+    real = lab.simulate
+
+    def capture(*a, **kw):
+        path = real(*a, **kw)
+        if not kw["conservative"]:
+            simulated.append(path)
+        return path
+
+    monkeypatch.setattr(lab, "simulate", capture)
+    result = run(replace(SNAP, forecasts=slots))
+    baseline, short = simulated[:2]
+    assert (
+        sum(s.cost for s in baseline.steps if s.start < END)
+        - sum(s.cost for s in short.steps if s.start < END)
+        > 0.50
+    )
+    assert short.cost > baseline.cost
+    assert (15, 1) in [row[:2] for row in result.rejected]
+    assert all(p.steps[-1].end == END + 6 * HOUR for p in simulated)

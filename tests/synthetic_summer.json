@@ -1,0 +1,176 @@
+{
+  "kind": "synthetic",
+  "units": [
+    "F",
+    "%",
+    "USD/kWh",
+    "kW",
+    "minutes"
+  ],
+  "now": "2030-07-15T14:00:00+00:00",
+  "event_start": "2030-07-15T18:00:00+00:00",
+  "event_end": "2030-07-15T20:00:00+00:00",
+  "action": "idle",
+  "indoor_f": 76,
+  "indoor_rh": 46,
+  "unrestricted": true,
+  "ac_kw": 3.2,
+  "cycle_minutes": 5,
+  "off_minutes": 5,
+  "run_on_minutes": 8,
+  "action_minutes": 20,
+  "deadband": 0.5,
+  "thermal": {
+    "outdoor": 0.08,
+    "slow": 0.1,
+    "cool": -4.5
+  },
+  "moisture": {
+    "exchange": 0.05,
+    "removal": -0.0006
+  },
+  "errors": {
+    "cool": 0.02
+  },
+  "bounds": [
+    71,
+    82
+  ],
+  "target": 76,
+  "max_rh": 60,
+  "declarations": [],
+  "hours": [
+    {
+      "start": "2030-07-15T14:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.01,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-15T15:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.01,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-15T16:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.01,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-15T17:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.01,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-15T18:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.56,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-15T19:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.56,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-15T20:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.01,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-15T21:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.01,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-15T22:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.01,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-15T23:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.01,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-16T00:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.01,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    },
+    {
+      "start": "2030-07-16T01:00:00+00:00",
+      "outdoor_f": 94,
+      "outdoor_rh": 35,
+      "supply": 0.01,
+      "delivery": 0.04,
+      "weather_issue": "2030-07-15T14:00:00+00:00",
+      "weather_available_at": "2030-07-15T14:00:00+00:00",
+      "price_available_at": "2030-07-15T14:00:00+00:00",
+      "quality": "valid"
+    }
+  ]
+}
