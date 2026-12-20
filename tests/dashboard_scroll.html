@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HVAC scroll regression</title>
+<!-- Open in a browser. Exercise real layout inside a scrolling HA-like host. -->
+<div id="result">Testing…</div>
+<div style="width:900px;height:460px;overflow:auto" id="viewport">
+  <hvac-manager-card></hvac-manager-card>
+</div>
+<script src="../custom_components/hvac_manager/frontend/hvac-manager.js"></script>
+<script>
+(async () => {
+  const viewport = document.querySelector("#viewport");
+  const view = viewport.firstElementChild;
+  const panel = view.shadowRoot.querySelector("#charts");
+  view.data = {
+    mode:"shadow", history:[], forecast:[], totals:{}, peaks:[],
+    actual:{now:"2026-12-20T12:00:00Z",thermostat:{mode:"heat",action:"idle"},indoor:68,humidity:40},
+    dashboard:{loss:[[20,2,69],[30,1,69]],curves:{}}
+  };
+  const frame = () => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  for (const page of ["Today","Conditions","Heat loss"]) {
+    view.pageName = page;
+    dayPanel(view,panel);
+    await frame();
+    viewport.scrollTop = viewport.scrollHeight;
+    const position = viewport.scrollTop;
+    const plot = panel.querySelector("[data-plot]");
+    const slider = panel.querySelector("input");
+    if (!position) throw Error(page+" must overflow to test scrolling");
+    for (let i=0; i<3; i++) {
+      view.data.actual.indoor += 0.1;
+      dayPanel(view,panel);
+      await frame();
+      if (position!==viewport.scrollTop || plot!==panel.querySelector("[data-plot]") ||
+          slider!==panel.querySelector("input")) throw Error(page+" lost position or controls");
+      if (page==="Today" && !panel.querySelector(".strip").textContent.includes(view.data.actual.indoor.toFixed(1)))
+        throw Error("Live temperature stopped updating");
+    }
+  }
+  document.querySelector("#result").textContent="PASS";
+})().catch(error=>{document.querySelector("#result").textContent=error.message;});
+</script>

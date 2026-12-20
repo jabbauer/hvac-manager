@@ -406,9 +406,39 @@ main button:hover,main summary:hover {color:var(--blue);background:var(--tint)}
 `;
 
 const paint = color => `var(--${color})`;
+
+function plotHeight(graph) {
+  return graph.equipment ? 68 : graph.loss ? 298 : 142;
+}
+
+// A width read on an empty chart forces layout and clamps the parent scroll
+// position. Retain the chart slots, inspector and controls on live updates.
+function refreshDayLayout(container, layout, html) {
+  if (container.dataset.layout !== layout || !container.firstElementChild) {
+    container.innerHTML = html;
+    container.dataset.layout = layout;
+    return;
+  }
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const next = template.content;
+  const slots = "header .badge, header small, section .top, .strip, .note, .heading";
+  const current = container.querySelectorAll(slots);
+  next.querySelectorAll(slots).forEach((node,i) => {
+    if (!current[i].isEqualNode(node)) current[i].replaceWith(node);
+  });
+  for (const button of container.querySelectorAll("[data-ref]")) {
+    const match = next.querySelector(`[data-ref="${button.dataset.ref}"]`);
+    button.setAttribute("aria-pressed",match.getAttribute("aria-pressed"));
+  }
+  const slider = container.querySelector("input");
+  if (slider) slider.max = next.querySelector("input").max;
+}
+
+
 function dayGraph(node, graph, day, select) {
   const {series=[],equipment=false,loss=false,rates=[],title} = graph;
-  const W = Math.max(165,node.clientWidth), H = equipment ? 68 : loss ? 298 : 142;
+  const W = Math.max(165,node.clientWidth), H = plotHeight(graph);
   const L=37, R=W-10, T=12, B=H-28;
   const points = series.flatMap(s=>s.rows).filter(p=>p && (loss || (p[0]>=0 && p[0]<=day.n)));
   const values = points.map(p=>p[1]).concat(rates.map(r=>r[2]));
@@ -476,7 +506,7 @@ function dayPanel(view,container) {
   const graph=(title,series,options={})=>{
     const i=graphs.push({title,series,...options})-1;
     const keys=options.keys ?? series;
-    return `<div class="graph"><div class="heading"><strong>${title}</strong><div class="key">${keys.map(({label,color,dash})=>`<span><i style="border-color:${paint(color)};border-top-style:${dash?"dashed":"solid"}"></i>${label}</span>`).join("")}</div></div><div data-plot="${i}"></div></div>`;
+    return `<div class="graph"><div class="heading"><strong>${title}</strong><div class="key">${keys.map(({label,color,dash})=>`<span><i style="border-color:${paint(color)};border-top-style:${dash?"dashed":"solid"}"></i>${label}</span>`).join("")}</div></div><div data-plot="${i}" style="height:${plotHeight(options)}px"></div></div>`;
   };
   const runtime=(rows,a,b,action)=>rows.reduce((sum,[s,e,k])=>sum+(!action||k===action?Math.max(0,Math.min(b,e)-Math.max(a,s))*60:0),0);
   const duration=m=>`${Math.floor(Math.round(m)/60)}h ${Math.round(m)%60}m`;
@@ -533,10 +563,10 @@ function dayPanel(view,container) {
     </div>
     <nav aria-label="HVAC views">${["Today","Conditions","Heat loss"].map(p=>`<button type="button" data-page="${p}" aria-pressed="${page===p}">${p}</button>`).join("")}</nav>
   </header>`;
-  container.innerHTML=`${header}
+  refreshDayLayout(container, `${page}-${graphs.length}`, `${header}
     <section>${body}${loss?"":`<label>Hour <input type="range" min="0" max="${n-1}" value="${d.selected}"><output></output></label>
-    <p class="note">Shaded area shows projections. ${d.peaks.length?"Orange marks peak protection. ":""}${after?"":"No current equipment plan. "}${page==="Today"?`Equipment coverage · ${duration(before)} observed, ${duration(after)} planned. Targets are model values. Past prices are combined estimates and may be provisional. Day-ahead dots show available quotes.`:"HomeKit readings hold until changed. Gaps indicate missing data. Weather forecasts start next hour."}</p>`}</section>`;
-  if (restore) container.querySelector(restore)?.focus({preventScroll:true});
+    <p class="note">Shaded area shows projections. ${d.peaks.length?"Orange marks peak protection. ":""}${after?"":"No current equipment plan. "}${page==="Today"?`Equipment coverage · ${duration(before)} observed, ${duration(after)} planned. Targets are model values. Past prices are combined estimates and may be provisional. Day-ahead dots show available quotes.`:"HomeKit readings hold until changed. Gaps indicate missing data. Weather forecasts start next hour."}</p>`}</section>`);
+  if (restore && !container.contains(focused)) container.querySelector(restore)?.focus({preventScroll:true});
   const redraw=()=>dayPanel(view,container);
   container.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{view.pageName=b.dataset.page;redraw();});
   container.querySelectorAll("[data-ref]").forEach(b=>b.onclick=()=>{view.reference=+b.dataset.ref;redraw();});
@@ -572,7 +602,12 @@ function dayPanel(view,container) {
   if(slider) slider.oninput=()=>select(+slider.value);
   draw();
   view.dayResize?.disconnect();
-  view.dayResize=new ResizeObserver(draw);
+  let width=container.clientWidth;
+  view.dayResize=new ResizeObserver(()=>{
+    if (width===container.clientWidth) return;
+    width=container.clientWidth;
+    draw();
+  });
   view.dayResize.observe(container);
 }
 
@@ -1100,7 +1135,9 @@ class HVACManagerView extends HTMLElement {
       ${experiments ? `<section><h2>Shadow validation</h2><dl>${list(experimentRows(experiments))}</dl></section>` : ""}
       </div>`;
     this.renderCharts(chartData(this.data));
-    this.shadowRoot.querySelector("#details").innerHTML = `
+    const details = this.shadowRoot.querySelector("#details");
+    const tables = Array.from(details.querySelectorAll?.(".scroll") ?? [], node=>node.scrollLeft);
+    details.innerHTML = `
       <div class="grid"><section><h2>Peak intervals</h2>${eventRows || "<p>No declared intervals.</p>"}
         ${Object.entries(totals.events ?? {}).map(([id, phases]) => `<p>${labelTime(id)} ·
           ${Object.entries(phases).map(([name,value]) => escape(name) + " " + money(value)).join(" · ")}</p>`).join("")}
@@ -1123,6 +1160,9 @@ class HVACManagerView extends HTMLElement {
       <section><h2>Hourly forecast</h2><div class="scroll"><table>
         <thead><tr><th>Chicago</th><th>Weather</th><th>Precipitation</th><th>Wind</th><th>Combined</th><th>Quality</th></tr></thead>
         <tbody>${forecastRows}</tbody></table></div></section>`;
+    details.querySelectorAll?.(".scroll").forEach((node,i)=>{
+      if (tables[i]) node.scrollLeft=tables[i];
+    });
     const actions = this.shadowRoot.querySelector("#actions");
     const formKey = JSON.stringify([manualOff, ac.modes]);
     if (formKey === this.formKey) return;
