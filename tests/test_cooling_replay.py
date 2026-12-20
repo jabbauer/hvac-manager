@@ -4,10 +4,12 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 
 import pytest
 
 from custom_components.hvac_manager import cooling_replay as lab
+from custom_components.hvac_manager import cooling_risk as risk
 from custom_components.hvac_manager.const import POLICY
 from custom_components.hvac_manager.cooling_lab import report, rollups, utc
 from custom_components.hvac_manager.inputs import HOUR, MINUTE
@@ -370,3 +372,175 @@ def test_missing_observation_times_and_unknown_dissipation_are_not_evidence():
         ).status
         == "unknown_run_on"
     )
+
+
+QUOTES = {s.start: (s.price - 0.04, s.price, NOW) for s in SLOTS}
+EVENT = risk.Event(START, END, ("price",))
+SAMPLES = tuple(
+    dict(
+        hour=(NOW - i * HOUR).timestamp(),
+        known_at=(NOW - (i - 1) * HOUR).timestamp(),
+        weather=0.0,
+        thermal=0.0,
+        price=0.0,
+    )
+    for i in range(361, 1, -1)
+)
+
+
+def trial(snap=SNAP, quotes=QUOTES, samples=SAMPLES, **kwargs):
+    opts = dict(deadline=monotonic() + 10, training_end=SAMPLES[0]["hour"])
+    return risk.rank(
+        snap,
+        MODEL,
+        EQUIPMENT,
+        (71, 82),
+        76,
+        quotes,
+        EVENT,
+        samples,
+        **{**opts, **kwargs},
+    )
+
+
+def test_economic_and_provider_event_evidence():
+    assert risk.events(SNAP, QUOTES) == (EVENT,)
+    signal = {
+        "integration_version": "2.3.1",
+        "peak_hour_active": False,
+        "high_risk_day": True,
+        "actual_activation_time": None,
+        "predicted_peak_time": START.isoformat(),
+        "last_success": NOW.isoformat(),
+        "max_daily_curtailment_minutes": 120,
+        "curtailment_minutes_used": 10,
+    }
+
+    def advisory(used, released=()):
+        return risk.advisory(
+            SNAP,
+            [("pjm", dict(signal, curtailment_minutes_used=used), True)],
+            10 * MINUTE,
+            released,
+        )
+
+    assert not advisory(120)
+    predicted = advisory(10)
+    assert predicted and not SNAP.peaks
+    assert not advisory(10, {predicted[0].id})
+    assert risk.events(SNAP, QUOTES, predicted) == (
+        risk.Event(START, END, ("predicted", "price")),
+    )
+    locked = replace(predicted[0], sources=("comed: locked",))
+    assert risk.events(replace(SNAP, peaks=(locked,)), QUOTES, predicted) == (
+        risk.Event(START, END, ("predicted", "price", "protected")),
+    )
+
+
+def test_scenario_coverage_revisions_cancellation_and_timeout():
+    assert trial(samples=SAMPLES[-16:])["status"] == "insufficient_scenarios"
+    assert trial(training_end=NOW.timestamp())["status"] == "insufficient_scenarios"
+    assert trial(deadline=0)["status"] == "budget"
+    assert trial(quotes={**QUOTES, NOW: (None, 0.05, NOW)})["status"] == "missing_quote"
+    assert trial(quotes={**QUOTES, NOW: (0.01, 0.06, NOW)})["status"] == "missing_quote"
+    assert (
+        trial(quotes={**QUOTES, NOW: (0.01, 0.05, NOW + MINUTE)})["status"]
+        == "missing_quote"
+    )
+    stale = replace(SLOTS[0], weather_issue=NOW - 8 * HOUR)
+    assert (
+        trial(replace(SNAP, forecasts=(stale, *SLOTS[1:])))["status"]
+        == "incomplete_as_of_inputs"
+    )
+
+    class Cancel:
+        count = 0
+
+        def is_set(self):
+            self.count += 1
+            return self.count > 10
+
+    assert trial(cancelled=Cancel()) == {"status": "budget", "selected": None}
+
+
+def test_twenty_common_draws_include_recovery_and_downside():
+    result = trial()
+    assert result["status"] == "precool"
+    assert result["draws"] == 20
+    assert result["selected"]["successes"] == 20
+    assert result["selected"]["recovery_cost"] > 0
+    assert result["selected"]["score"] < result["reference"]["score"]
+    assert risk.summarize([0] * 18 + [1, 2], [0] * 20, 20)["downside"] == pytest.approx(
+        1.35
+    )
+
+
+@pytest.mark.parametrize(
+    "misses,hard,expected",
+    [(2, False, "precool"), (3, False, "reference"), (1, True, "reference")],
+)
+def test_comfort_boundary_and_single_hard_failure(monkeypatch, misses, hard, expected):
+    real_draw = risk.scenario
+    real_assess = risk.assess
+    draw = 0
+
+    def next_draw(*args):
+        nonlocal draw
+        draw += 1
+        return real_draw(*args)
+
+    def assess(path, *args):
+        if draw <= misses and any(s.demand.reason == "preparation" for s in path.steps):
+            return None if hard else False
+        return real_assess(path, *args)
+
+    monkeypatch.setattr(risk, "scenario", next_draw)
+    monkeypatch.setattr(risk, "assess", assess)
+    result = trial()
+    assert draw == 20 and result["status"] == expected
+    if expected == "precool":
+        assert result["selected"]["successes"] == 18
+    elif hard:
+        assert result["incomparable"] == 3
+    else:
+        assert result["candidates"][1]["successes"] == 17
+
+
+def test_identical_scenario_power_and_rate_paths_and_late_cancellation(monkeypatch):
+    real = risk.simulate
+    powers = [3 + 0.01 * i for i in range(20)]
+    seen = []
+
+    def record(draw, grid, demands, model, config, *args, **kwargs):
+        seen.append((config["ac_kw"], draw.forecasts[0].price))
+        return real(draw, grid, demands, model, config, *args, **kwargs)
+
+    monkeypatch.setattr(risk, "simulate", record)
+    assert trial(power_kw=[1])["status"] == "invalid_power_scenarios"
+    result = trial(power_kw=powers)
+    assert result["selected"] and result["power_basis"] == "scenario"
+    assert seen == [(v, 0.05) for v in powers for _ in range(8)]
+
+    class Cancel:
+        def is_set(self):
+            return len(seen) >= 15
+
+    seen.clear()
+    assert trial(cancelled=Cancel()) == {"status": "budget", "selected": None}
+    assert 15 <= len(seen) <= 16
+
+
+def test_no_peak_credit_or_nominal_winner_when_risk_paths_diverge():
+    noisy = [
+        dict(
+            s,
+            thermal=0.1 * (i % 3 - 1),
+            weather=0.1 * (i % 5 - 2),
+            price=0.1 * (i % 5 - 2),
+        )
+        for i, s in enumerate(SAMPLES)
+    ]
+    result = trial(samples=noisy)
+    assert result["status"] == "reference"
+    assert result["protection_credit"] is None
+    assert result["incomparable"] > 0

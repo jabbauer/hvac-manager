@@ -128,6 +128,7 @@ def replay(
     *,
     max_rh=60,
     step_minutes=5,
+    expired=None,
 ):
     """Try every 15-minute lead up to four hours, then recover for six hours."""
     if step_minutes not in (1, 5):
@@ -256,6 +257,8 @@ def replay(
             for c in (False, True)
         )
 
+    if expired and expired():
+        return Replay("budget")
     baseline = evaluate(reference)
     if not all(
         all(
@@ -304,6 +307,8 @@ def replay(
             ]
             if demands == reference:
                 continue
+            if expired and expired():
+                return Replay("budget",evaluated)
             paths = evaluate(demands)
             evaluated += 1
             if not all(timing_ok(path.steps, snap, settings) for path in paths):
@@ -331,6 +336,8 @@ def replay(
                     winner = trial
             else:
                 rejected.append((lead * 15, offset, "savings_floor"))
+    if expired and expired():
+        return Replay("budget",evaluated)
     return Replay(
         "reference" if winner is base else "precool",
         evaluated,
