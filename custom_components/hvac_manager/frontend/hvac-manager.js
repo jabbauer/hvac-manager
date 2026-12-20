@@ -390,6 +390,7 @@ main button:hover,main summary:hover {color:var(--blue);background:var(--tint)}
 #charts label {display:flex;align-items:center;margin:10px 0;gap:12px;color:var(--muted);font-size:13px}
 #charts input {flex:1;min-width:50px;accent-color:var(--blue)}
 #charts .note {line-height:1.55;margin:7px 0 0}
+#charts label + .note {min-height:2lh}
 @container(max-width:580px){
   #charts header {padding:12px 10px 0}
   #charts section,main .banner,main>details {margin:9px 9px 0}
@@ -406,6 +407,58 @@ main button:hover,main summary:hover {color:var(--blue);background:var(--tint)}
 `;
 
 const paint = color => `var(--${color})`;
+
+
+// Keep live nodes in expanded disclosures. Replacing a whole panel loses the
+// browser's scroll anchor, the focused control and horizontal table offsets.
+function updateRows(container, html) {
+  if (!container.firstChild) {
+    container.innerHTML = html;
+    return;
+  }
+  const template = document.createElement("template");
+  template.innerHTML = html;
+
+  function sync(parent, source) {
+    const incoming = Array.from(source.childNodes);
+    for (const [index,next] of incoming.entries()) {
+      const current = parent.childNodes[index];
+      if (!current) {
+        parent.append(next);
+      } else if (!current.isEqualNode(next)) {
+        if (current.nodeName !== next.nodeName) {
+          current.replaceWith(next);
+        } else if (next.nodeType === Node.TEXT_NODE) {
+          current.data = next.data;
+        } else if (next.nodeType === Node.ELEMENT_NODE) {
+          // A button whose action or resident changed is a different control.
+          const changed = current.attributes.length !== next.attributes.length ||
+            Array.from(next.attributes).some(attr=>current.getAttribute(attr.name)!==attr.value);
+          if (changed || next.tagName === "BUTTON") current.replaceWith(next);
+          else sync(current,next);
+        }
+      }
+    }
+    while (parent.childNodes.length > incoming.length) parent.lastChild.remove();
+  }
+  sync(container,template.content);
+}
+
+// A plan may be withdrawn and recomputed in consecutive messages. Keep the
+// current hour's inspector from shrinking while still withdrawing old values.
+function updateInspector(node, html, hour) {
+  const width = node.clientWidth;
+  const key = `${hour}:${width}`;
+  if (node.dataset.sizeKey !== key) {
+    node.style.minHeight = "";
+    node.dataset.sizeKey = key;
+  } else {
+    const height = node.getBoundingClientRect().height;
+    if (height) node.style.minHeight = `${height}px`;
+  }
+  updateRows(node,html);
+}
+
 
 function plotHeight(graph) {
   return graph.equipment ? 68 : graph.loss ? 298 : 142;
@@ -584,9 +637,12 @@ function dayPanel(view,container) {
       if(page==="Today"){
         for(const [name,rows] of [["Observed",d.actions],["Planned",d.predicted]]){
           if(runtime(rows,h,h+1)) add(name,runtime(rows,h,h+1,action),` min ${verb}`,0);
+          else if (rows===d.predicted && h+1>at) items.push(`Planned ${verb} unavailable`);
         }
         add("Target",sample(observed("target")),"°F");
-        add("Planned target",sample(d.target),"°F");
+        const target=sample(d.target);
+        if (numeric(target)) add("Planned target",target,"°F");
+        else if (h+1>at) items.push("Planned target unavailable");
         if(rate) add(rate[3]||"Observed",rate[2],"¢",2);
         add("Expected",sample(d.expected),"¢",2);
         add("Day-ahead",d.quotes.get(h)*100,"¢",2);
@@ -594,7 +650,7 @@ function dayPanel(view,container) {
         for(const g of graphs) for(const s of g.series) add(`${g.title.split(" ·")[0]} ${s.label.toLowerCase()}`,sample(s.rows),g.title.startsWith("Rain ") ? " mm in prior hour" : g.title.startsWith("Wind ") ? " mph" : g.title.split(" · ")[1]);
       }
       if(items.length===1) items.push("No data for this hour");
-      container.querySelector(".readout").innerHTML=items.map(v=>`<span>${escape(v)}</span>`).join("");
+      updateInspector(container.querySelector(".readout"),items.map(v=>`<span>${escape(v)}</span>`).join(""),h);
     }
     graphs.forEach((g,i)=>dayGraph(container.querySelector(`[data-plot="${i}"]`),g,d,select));
   }
@@ -892,8 +948,8 @@ class HVACManagerView extends HTMLElement {
     const container = this.shadowRoot.querySelector("#return-learning");
     const openResidents = new Set(Array.from(container.querySelectorAll?.("details[open]") ?? [],
       (details) => details.dataset.resident));
-    container.innerHTML = returnLearningHtml(
-      this.returnStatus, this.returnMessage ?? "", this.returnBusy, openResidents);
+    updateRows(container,returnLearningHtml(
+      this.returnStatus, this.returnMessage ?? "", this.returnBusy, openResidents));
   }
 
   async requestReturnLearning(action, options = {}) {
@@ -1068,7 +1124,7 @@ class HVACManagerView extends HTMLElement {
       return [`Stage ${stage} observed warming`,
         `${fixed(stats.median_rise_per_hour)} °F/h median · ${stats.windows} ${stats.windows === 1 ? "window" : "windows"} · ${outdoors} °F outdoors`];
     });
-    this.shadowRoot.querySelector("#alerts").innerHTML = `
+    updateRows(this.shadowRoot.querySelector("#alerts"), `
       ${manualOff ? '<div class="banner" role="alert">Manual Off is active. Open Controls to resume.</div>' : ""}
       ${this.data.owned_pause ? '<div class="banner">HVAC Manager has paused operation.</div>' : ""}
       ${fault ? `<div class="banner fault" role="alert">${escape(fault)}</div>` : ""}
@@ -1077,8 +1133,8 @@ class HVACManagerView extends HTMLElement {
           "Off is requested." : "Peak control is inactive in the current commissioning state."}</div>` : ""}
       ${plan?.violations?.[2] > 0 ? `<div class="banner" role="alert">
         A planned peak is predicted to exceed the 65–86 °F outer range.</div>` : ""}
-    `;
-    this.shadowRoot.querySelector("#data").innerHTML = `
+    `);
+    updateRows(this.shadowRoot.querySelector("#data"), `
       <div class="grid"><section><h2>Thermostat</h2><dl>${list([
         ["Controller", mode + " · " + status], ["Actual mode / action", `${ac.mode} / ${ac.action ?? "unavailable"}`],
         ...(presence && presence.state !== "disabled" ? [
@@ -1133,11 +1189,10 @@ class HVACManagerView extends HTMLElement {
         <p class="muted">Hypothetical schedules and model estimates</p>
         <dl>${list(shadowRecoveryRows(shadow))}</dl></section>` : ""}
       ${experiments ? `<section><h2>Shadow validation</h2><dl>${list(experimentRows(experiments))}</dl></section>` : ""}
-      </div>`;
+      </div>`);
     this.renderCharts(chartData(this.data));
     const details = this.shadowRoot.querySelector("#details");
-    const tables = Array.from(details.querySelectorAll?.(".scroll") ?? [], node=>node.scrollLeft);
-    details.innerHTML = `
+    updateRows(details, `
       <div class="grid"><section><h2>Peak intervals</h2>${eventRows || "<p>No declared intervals.</p>"}
         ${Object.entries(totals.events ?? {}).map(([id, phases]) => `<p>${labelTime(id)} ·
           ${Object.entries(phases).map(([name,value]) => escape(name) + " " + money(value)).join(" · ")}</p>`).join("")}
@@ -1159,10 +1214,7 @@ class HVACManagerView extends HTMLElement {
         <tbody>${rateRows}</tbody></table></div></section>
       <section><h2>Hourly forecast</h2><div class="scroll"><table>
         <thead><tr><th>Chicago</th><th>Weather</th><th>Precipitation</th><th>Wind</th><th>Combined</th><th>Quality</th></tr></thead>
-        <tbody>${forecastRows}</tbody></table></div></section>`;
-    details.querySelectorAll?.(".scroll").forEach((node,i)=>{
-      if (tables[i]) node.scrollLeft=tables[i];
-    });
+        <tbody>${forecastRows}</tbody></table></div></section>`);
     const actions = this.shadowRoot.querySelector("#actions");
     const formKey = JSON.stringify([manualOff, ac.modes]);
     if (formKey === this.formKey) return;

@@ -37,6 +37,41 @@
         throw Error("Live temperature stopped updating");
     }
   }
+
+  // Use the full snapshot render path, including the live disclosures.
+  Object.assign(view.data,{
+    status:"Monitoring",model:{errors:{}},rates:{gas:[],gas_future:[]},
+    commissioning:{},learning:{preferences:{},changes:[]}
+  });
+  view.data.actual.quality={};
+  view.data.actual.thermostat.modes=[];
+  view.returnStatus={mode:"off",enabled:false,residents:[]};
+  view.renderReturnLearning();
+  const find=selector=>view.shadowRoot.querySelector(selector);
+  for(const width of [390,900]){
+    viewport.style.width=`${width}px`;
+    for(const page of ["Today","Conditions","Heat loss"]){
+      view.pageName=page;
+      view.render();
+      for(const id of ["data","actions","return-learning","details"]){
+        const menu=find("#"+id).parentElement;
+        menu.open=true;
+        const title=menu.querySelector("h2");
+        await frame();
+        viewport.scrollTop+=title.getBoundingClientRect().top-viewport.getBoundingClientRect().top-20;
+        await frame();
+        const top=title.getBoundingClientRect().top;
+        view.data.actual.indoor+=0.1;
+        view.render();
+        view.renderReturnLearning();
+        await frame();
+        if(!menu.open || !title.isConnected || Math.abs(top-title.getBoundingClientRect().top)>1)
+          throw Error(`${page} ${id} at ${width}px lost the expanded reading position`);
+        menu.open=false;
+      }
+    }
+  }
+
   document.querySelector("#result").textContent="PASS";
 })().catch(error=>{document.querySelector("#result").textContent=error.message;});
 </script>
