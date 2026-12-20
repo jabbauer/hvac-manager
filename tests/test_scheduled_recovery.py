@@ -470,3 +470,17 @@ def test_immediate_scheduled_reference_applies_verified_opening_stage_crossing()
     assert any("opening stage unverified" in label for label in reference.stage_minutes)
     assert reference.stage_cost_range[0] < reference.stage_cost_range[1]
     assert reference.savings is None and "incomplete_cost_inputs" in reference.reasons
+
+
+def test_capture_actual_selected_recovery_without_changing_search():
+    snap = cold_return()
+    paths = {}
+    result = search_recovery(
+        snap, MODEL, dict(SETTINGS, _score_paths=paths), GAS, BOUNDS, OCCUPIED, 67
+    )
+    ordinary = search_recovery(snap, MODEL, SETTINGS, GAS, BOUNDS, OCCUPIED, 67)
+    assert result.comparison == ordinary.comparison
+    path = paths[result.comparison.chosen]
+    assert path[0].start == snap.now
+    assert path[-1].end == snap.ready.time + 15 * MINUTE
+    assert any(s.end == snap.ready.time for s in path)

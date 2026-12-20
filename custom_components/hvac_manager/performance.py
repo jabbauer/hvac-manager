@@ -101,6 +101,8 @@ class Performance:
     def __init__(self, history, settings=None):
         self.history = history
         self.pending = []
+        self.recovery_pending = []
+        self.recovery = {}
         self.previous = None
         self.day = None
         self.last_slot = history.get("score_slot", -1)
@@ -119,6 +121,8 @@ class Performance:
         scope = hashlib.sha256(encoded).hexdigest()[:16]
         if self.history.get("score_scope") != scope:
             self.pending.clear()
+            self.recovery_pending.clear()
+            self.recovery.clear()
             self.previous = None
             self.history["score_scope"] = scope
             self.history.pop("score_days", None)
@@ -181,6 +185,57 @@ class Performance:
             row["pending"] = row.get("pending", 0) + 1
             self.pending.append(window)
 
+    def issue_recovery(self, snap, steps):
+        """Keep only the first accepted path for the current occurrence."""
+        if (
+            not steps
+            or not self.previous
+            or not snap.ready
+            or snap.indoor is None
+            or self.previous[0] != snap.now.timestamp()
+        ):
+            return
+        due = snap.ready.time.timestamp()
+        if due <= self.previous[0] or self.recovery.get("due") == due:
+            return
+        pending = []
+        path = []
+        end = snap.now.timestamp()
+        for step in steps:
+            if step.start.timestamp() != end or step.end.timestamp() <= end:
+                return
+            end = step.end.timestamp()
+            path.extend(segments(step))
+            if end in (due, due + 900):
+                if step.temperature is None or not isfinite(step.temperature):
+                    return
+                pending.append(
+                    Window(
+                        self.day,
+                        int((end - due) / 60),
+                        snap.indoor,
+                        step.temperature,
+                        end,
+                        deque(path),
+                    )
+                )
+        if len(pending) == 2:
+            self.recovery_pending = pending
+            self.recovery = {
+                "due": due,
+                "0": {"status": "pending"},
+                "15": {"status": "pending"},
+            }
+
+    def check_deadline(self, now, deadline):
+        if (
+            self.recovery_pending
+            and now.timestamp() < self.recovery["due"]
+            and (not deadline or deadline.time.timestamp() != self.recovery["due"])
+        ):
+            self.recovery_pending.clear()
+            self.recovery.clear()
+
     def observe(self, snap, shadow):
         now = snap.now.timestamp()
         if self.previous and now < self.previous[0]:
@@ -207,8 +262,12 @@ class Performance:
         if self.previous:
             start, action, invalid = self.previous
             remaining = []
-            for window in self.pending:
-                if window.day not in self.history.get("score_days", {}):
+            recovering = []
+            for window in self.pending + self.recovery_pending:
+                is_recovery = window.horizon in (0, 15)
+                if not is_recovery and window.day not in self.history.get(
+                    "score_days", {}
+                ):
                     continue
                 window.gap |= (
                     invalid
@@ -218,11 +277,17 @@ class Performance:
                 )
                 window.advance(start, now, action)
                 if shadow and now < window.due:
-                    remaining.append(window)
+                    (recovering if is_recovery else remaining).append(window)
+                    continue
+                outcome = window.outcome(now, snap.indoor)
+                if is_recovery:
+                    result = {"status": outcome}
+                    if outcome == "matched":
+                        result.update(predicted=window.predicted, actual=snap.indoor)
+                    self.recovery[str(window.horizon)] = result
                     continue
                 row = self.bucket(window)
                 row["pending"] -= 1
-                outcome = window.outcome(now, snap.indoor)
                 row[outcome] = row.get(outcome, 0) + 1
                 if outcome == "matched":
                     kind = "active" if window.active else "passive"
@@ -235,6 +300,10 @@ class Performance:
                     ):
                         row[metric] = row.get(metric, 0) + value
             self.pending = remaining
+            self.recovery_pending = recovering
+        if not shadow or now - self.recovery.get("due", now) > 86400:
+            self.recovery.clear()
+            self.recovery_pending.clear()
         self.previous = (
             (now, reading(snap), any(d is not False for d in snap.doors))
             if shadow

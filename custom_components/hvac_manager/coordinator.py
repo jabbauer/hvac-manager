@@ -29,6 +29,7 @@ from pypdf.errors import PyPdfError
 from .actuator import Actuator, commanded_echo
 from .comparison import required_horizon
 from .const import CHICAGO, DEFAULTS, DOMAIN, EQUIPMENT, POLICY, SIGNAL_SNAPSHOT
+from .cooling_shadow import CoolingShadow
 from .coverage import polling_evidence, validate
 from .dashboard import Dashboard
 from .ecobee import ecobee_entity, equipment_settings, imported_thresholds, peak_run_on
@@ -121,6 +122,7 @@ class Manager:
         self.return_validation = ReturnValidation(self)
         self.presence_entities = ()
         self.presence_unsub = []
+        self.cooling = CoolingShadow()
         self.shadow = {}
         self.shadow_revision = 0
         self.shadow_key = self.shadow_safety = None
@@ -749,6 +751,8 @@ class Manager:
                     revision, snap, bounds, occupied, away, gas, cancellation = (
                         shadow_request
                     )
+                    paths = {}
+                    settings["_score_paths"] = paths
                     experiments = getattr(self, "experiments", None)
                     if experiments is not None:
                         settings["_shadow_evidence"] = experiments.capture()
@@ -795,6 +799,12 @@ class Manager:
                         }
                         if experiments is not None:
                             experiments.remember(result.replay)
+                        if status == "evaluated" and (
+                            scores := getattr(self, "performance", None)
+                        ):
+                            scores.issue_recovery(
+                                snap, paths.get(result.comparison.chosen, ())
+                            )
                         self.publish()
                     if not self.closed and (
                         self.plan is None
@@ -1554,6 +1564,18 @@ class Manager:
             except (TypeError, ValueError, KeyError):
                 _LOGGER.exception("Unable to refresh resident return observations")
         self.update_shadow(self.snapshot)
+        if scores and scores.recovery_pending:
+            scores.check_deadline(self.snapshot.now, self.shadow.get("deadline"))
+        if cooling := getattr(self, "cooling", None):
+            if self.control.mode == "shadow" and actual.mode == "cool":
+                try:
+                    # Mandatory intervals already include the supervisor's locks and releases.
+                    cooling.refresh(self, self.snapshot, da, ())
+                except (TypeError, KeyError, ValueError, ArithmeticError):
+                    cooling.clear("unavailable")
+                    _LOGGER.exception("Cooling inputs unavailable")
+            else:
+                cooling.clear()
         planning_inputs = (
             forecasts,
             tier,
@@ -1604,6 +1626,9 @@ class Manager:
 
     async def _stop(self):
         self.closed = True
+        cooling = getattr(self, "cooling", None)
+        if cooling:
+            cooling.clear()
         learning = getattr(self, "return_learning", None)
         if learning:
             self.return_validation.reset()
@@ -1630,6 +1655,7 @@ class Manager:
             task
             for task in (
                 self.weather_task,
+                cooling.task if cooling else None,
                 self.gas_task,
                 self.worker,
                 self.fit_task,

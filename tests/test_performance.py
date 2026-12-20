@@ -10,6 +10,7 @@ from custom_components.hvac_manager.types import (
     Demand,
     Plan,
     PlanStep,
+    Ready,
     Snapshot,
     Thermostat,
 )
@@ -204,3 +205,30 @@ def test_bounded_overlapping_windows_and_no_unobserved_quarters():
     scores.observe(reading(245, temp=None), True)
     scores.observe(reading(300), False)
     assert all(r["eligible"] == 17 and r["pending"] == 0 for r in scores.summary())
+
+
+def test_deadline_and_followup_are_matched_independently():
+    scores = Performance({})
+    origin = replace(reading(0), ready=Ready(69, T + timedelta(minutes=30), "heat"))
+    scores.observe(origin, True)
+    scores.issue_recovery(origin, forecast().steps)
+    scores.issue_recovery(origin, forecast(temp=75).steps)
+    for i in range(1, 46):
+        scores.observe(reading(i, "heating" if i > 32 else "idle", stage=1), True)
+    assert scores.recovery["0"] == {"status": "matched", "predicted": 67, "actual": 68}
+    assert scores.recovery["15"] == {"status": "different"}
+    assert not scores.recovery_pending
+    scores.observe(reading(46), False)
+    assert not scores.recovery
+
+
+def test_cancelled_or_discontinuous_recovery_never_scores():
+    scores = Performance({})
+    origin = replace(reading(0), ready=Ready(69, T + timedelta(minutes=30), "heat"))
+    scores.observe(origin, True)
+    scores.issue_recovery(origin, forecast().steps[1:])
+    assert not scores.recovery_pending
+    scores.issue_recovery(origin, forecast().steps)
+    assert len(scores.recovery_pending) == 2
+    scores.check_deadline(T + timedelta(minutes=1), None)
+    assert not scores.recovery and not scores.recovery_pending

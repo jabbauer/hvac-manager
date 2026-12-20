@@ -73,3 +73,15 @@ test("Performance separates exclusions, zero error, no evidence and partial spen
   delete data.performance;
   assert.match(ui.performancePanel(data),/unavailable on this backend/);
 });
+
+
+test("Cooling evidence disappears on withdrawal and never invents a peak credit",()=>{
+  const study={status:"precool",draws:20,selected:{mean_cost:.8,offset_f:2,successes:19},reference:{mean_cost:1.3}};
+  const shown=ui.coolingPanel(study);
+  assert.match(shown,/19 of 20/);
+  assert.ok(shown.includes("$0.50"));
+  assert.match(shown,/Unpriced/);
+  study.status="missing_quote";
+  assert.doesNotMatch(ui.coolingPanel(study),/19 of 20|0.50/);
+  assert.equal(ui.coolingPanel(null),"");
+});

@@ -1,15 +1,18 @@
 """Synthetic summer cases only. No household readings or equipment writes."""
 
+import asyncio
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 
 from custom_components.hvac_manager import cooling_replay as lab
 from custom_components.hvac_manager import cooling_risk as risk
+from custom_components.hvac_manager import cooling_shadow as shadow
 from custom_components.hvac_manager.const import POLICY
 from custom_components.hvac_manager.cooling_lab import report, rollups, utc
 from custom_components.hvac_manager.inputs import HOUR, MINUTE
@@ -544,3 +547,77 @@ def test_no_peak_credit_or_nominal_winner_when_risk_paths_diverge():
     assert result["status"] == "reference"
     assert result["protection_credit"] is None
     assert result["incomparable"] > 0
+
+
+def fake_manager():
+    return SimpleNamespace(
+        closed=False,
+        control=SimpleNamespace(mode="shadow", manual_off=False, fault=None),
+        conditions=SimpleNamespace(paused=False),
+        settings=EQUIPMENT,
+        shadow={},
+        returns=SimpleNamespace(config={"targets": {"cool_occupied": 76}}),
+        metrics=SimpleNamespace(action_since=NOW - 20 * MINUTE, slow=76),
+        coverage={"retrieved": NOW.isoformat()},
+        coverage_wait={
+            "confirmed": {
+                s.start: (s.price - 0.04, round(s.price * 100)) for s in SLOTS
+            }
+        },
+        learning=SimpleNamespace(boundary=lambda snap: None),
+        experiments=SimpleNamespace(capture=lambda: {}),
+        entry=SimpleNamespace(
+            async_create_background_task=lambda hass, coro, *a, **kw: (
+                asyncio.create_task(coro)
+            )
+        ),
+        publish=lambda: None,
+    )
+
+
+def test_withdraw_cooling_job_on_lost_supply_or_changed_mode():
+    async def race():
+        manager = fake_manager()
+        worker = shadow.CoolingShadow()
+        start = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def executor(fn, *job):
+            assert fn is shadow.study
+            start.set()
+            await resume.wait()
+            assert job[-2].is_set()
+            return {"status": "precool"}
+
+        manager.hass = SimpleNamespace(async_add_executor_job=executor)
+        snap = replace(SNAP, quality={"weather": "available"})
+        rates = {s.start: s.price for s in SLOTS}
+        worker.refresh(manager, snap, rates, ())
+        assert worker.view["status"] == "evaluating"
+        task = worker.task
+        await start.wait()
+        worker.refresh(manager, snap, rates, ())
+        assert task is worker.task and worker.next_job is None
+        del manager.coverage_wait["confirmed"][SLOTS[-1].start]
+        worker.refresh(manager, snap, rates, ())
+        assert worker.view["status"] == "missing_quote"
+        resume.set()
+        await task
+        assert worker.task is None and worker.view["status"] == "missing_quote"
+        manager.control.mode = "automatic"
+        worker.refresh(manager, snap, rates, ())
+        assert worker.view["status"] == "inactive" and worker.task is None
+
+    asyncio.run(race())
+
+
+def test_frame_requires_weather_issue_and_no_competing_recovery():
+    m = fake_manager()
+    snap = replace(SNAP, quality={"weather": "available"})
+    da = {s.start: s.price for s in SLOTS}
+    revised = replace(
+        snap, forecasts=(replace(SLOTS[0], weather_issue=None), *SLOTS[1:])
+    )
+    assert shadow.frame(m, revised, da, ())[0] == "missing_weather_history"
+    m.shadow["deadline"] = END
+    assert shadow.frame(m, snap, da, ())[0] == "comfort_or_protection"

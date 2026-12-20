@@ -565,6 +565,47 @@ function dayGraph(node, graph, day, select) {
 }
 
 
+function coolingPanel(study) {
+  if(!study || study.status==="inactive") return "";
+  const reasons={
+    missing_weather_history:"Weather forecast issue or receipt time unavailable.",
+    missing_quote:"Verified supply and retail prices must cover the full recovery period.",
+    missing_cooling_target:"Set an occupied cooling target to compare schedules.",
+    insufficient_scenarios:"Waiting for aligned weather, price and thermal history.",
+    insufficient_model_or_equipment:"Cooling, humidity or equipment evidence is incomplete.",
+    budget:"Search stopped at its time limit. No schedule selected.",
+    reference:"No tested change improved on the reference across the required scenarios.",
+    no_common_saving:"No qualifying saving at both simulation resolutions.",
+    comfort_or_protection:"A comfort request or protection takes priority."
+  };
+  const a=study.selected,b=study.reference;
+  const title="<h3>Cooling study · Shadow</h3>";
+  if(study.status!=="precool" || !a || !b)
+    return title+`<p class="note">${escape(reasons[study.status]??readable(study.status))}</p>`;
+  return title+`<dl>${list([
+    ["Start preparation",labelTime(a.effective_start)],
+    ["Lower target by",fixed(a.offset_f)+" °F"],
+    ["Event",labelTime(study.event_start)+" – "+labelTime(study.event_end)],
+    ["Recovery through",labelTime(study.recovery_end)],
+    ["Compressor runtime · full period",fixed(a.runtime_minutes,0)+" min"],
+    ["Nominal cost",money(a.nominal_cost)],
+    ["Estimated price shifting",money(b.mean_cost-a.mean_cost)],
+    ["Mandatory peak credit","Unpriced"],
+    ["Expected recovery cost",money(a.recovery_cost)],
+    ["Worst tenth above mean",money(a.downside)],
+    ["Comfort checks",a.successes+" of "+study.draws]
+  ])}</dl><p class="note">Both schedules honor mandatory protection. Estimated energy costs include recovery. Scenario counts describe simulations only.</p>`;
+}
+
+function recoveryScores(scores) {
+  if(!scores?.["0"]) return "";
+  return `<h3>Latest recovery check</h3><dl>${list(["0","15"].map(k=>{
+    const s=scores[k];
+    return [k==="0"?"At deadline":"15 min later",s.status==="matched"?
+      fixed(s.predicted)+" °F predicted · "+fixed(s.actual)+" °F observed":readable(s.status)];
+  }))}</dl>`;
+}
+
 function performancePanel(data) {
   const rows=data.performance ?? [];
   const error=v=>numeric(v)?`${fixed(v,2)} °F`:"—";
@@ -587,6 +628,8 @@ function performancePanel(data) {
     <p class="note">Mean absolute error in °F. Shorter bars are better. “Unchanged” predicts the starting temperature throughout. Positive bias means the forecast was too warm.</p>
     ${rows.length?`<div class="score-grid">${cards}</div>`:"<p>Performance measurements unavailable on this backend.</p>"}
     <p class="note">One plan per quarter hour at most. We compare only windows with verified heating stages and at most one minute of different equipment operation. Missing data, open or unknown doors and interruptions are excluded. Overlapping windows share observations.</p>
+    ${recoveryScores(data.recovery_scores)}
+    ${coolingPanel(data.cooling_study)}
     <h3>Evidence and operating costs</h3>
     <dl>${list([
       ["Verified calls · stages 1 / 2",[1,2].map(k=>data.shadow_experiments?.calibration?.verified_calls?.[k]??"—").join(" / ")],

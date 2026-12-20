@@ -185,6 +185,14 @@ def view(manager):
         "owned_pause": ctl.owned_pause,
         "pending": asdict(ctl.pending) if ctl.pending else None,
         "acknowledged": asdict(ctl.acknowledged) if ctl.acknowledged else None,
+        "cooling_study": manager.cooling.view
+        if getattr(manager, "cooling", None) and manager.control.mode == "shadow"
+        else None,
+        "recovery_scores": {
+            k: v for k, v in manager.performance.recovery.items() if k in ("0", "15")
+        }
+        if getattr(manager, "performance", None) and manager.control.mode == "shadow"
+        else {},
         "performance_seasons": {
             season: rows
             for season in ("winter", "spring", "summer", "fall")

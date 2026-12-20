@@ -201,6 +201,7 @@ def search_recovery(
     deadline = started + budget
     settings = dict(settings)
     evidence = settings.pop("_shadow_evidence", None)
+    paths = settings.pop("_score_paths", None)
     snapshot, validation, episode = snap, None, None
     profiles = {} if evidence is not None else None
     if evidence is not None:
@@ -219,6 +220,7 @@ def search_recovery(
         deadline=deadline,
         cancelled=cancelled,
         capture_profiles=profiles,
+        capture_paths=paths,
     )
     if evidence is not None:
         comparison, validation, episode = complete(

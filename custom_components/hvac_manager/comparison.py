@@ -277,6 +277,7 @@ def compare_schedules(
     reuse_prefixes=True,
     fixed_horizon=None,
     capture_profiles=None,
+    capture_paths=None,
 ):
     """Evaluate per-grid Demand overrides. This function has no control side effects."""
     snap, model, settings, gas, bounds, alternatives = deepcopy(
@@ -492,6 +493,19 @@ def compare_schedules(
         )
     if partial and winner.savings is None:
         winner = reference
+    if capture_paths is not None and not partial and snap.ready:
+        names = {
+            winner.name,
+            "reference",
+            *(row.name for row in economic_shortlist(results, winner.name)),
+        }
+        for name in names:
+            if name in final_runs:
+                capture_paths[name] = tuple(
+                    step
+                    for step in final_runs[name][0].steps
+                    if step.end <= snap.ready.time + QUARTER
+                )
     if capture_profiles is not None and not partial and reference.savings is not None:
         for row in economic_shortlist(results, winner.name):
             capture_profiles[row.name] = usage_profile(row, final_runs[row.name][0])
