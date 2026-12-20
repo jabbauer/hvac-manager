@@ -29,7 +29,7 @@ from pypdf.errors import PyPdfError
 from .actuator import Actuator, commanded_echo
 from .comparison import required_horizon
 from .const import CHICAGO, DEFAULTS, DOMAIN, EQUIPMENT, POLICY, SIGNAL_SNAPSHOT
-from .coverage import validate
+from .coverage import polling_evidence, validate
 from .dashboard import Dashboard
 from .ecobee import ecobee_entity, equipment_settings, imported_thresholds, peak_run_on
 from .inputs import (
@@ -184,6 +184,8 @@ class Manager:
         self.last_publication_payload = None
         self.next_boundary = None
         self.boundary_unsub = None
+
+    pjm_poll_contract = 1
 
     async def start(self):
         self.control = await self.records.load()
@@ -1270,6 +1272,7 @@ class Manager:
             getattr(raw_da, "last_updated", None),
             self.settings,
             getattr(self, "coverage_wait", None),
+            evidence=polling_evidence(self.hass, registry, self.settings.get("raw_da")),
         )
         self.coverage = coverage
         self.masked_price = masked

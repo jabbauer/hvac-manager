@@ -69,7 +69,65 @@ def _matches(h, supply, combined):
     return combined == round(round(supply, 4) / 10 + delivery, 3)
 
 
-def validate(now, combined, raw, combined_at, raw_at, settings, previous=None):
+def polling_evidence(hass, registry, entity_id):
+    """Resolve evidence from the live registry owner, never from sensor attributes."""
+    if not entity_id:
+        return None
+    row = registry.async_get(entity_id)
+    if not row or row.platform != "pjm" or not row.config_entry_id or row.disabled_by:
+        return None
+    entry = hass.config_entries.async_get_entry(row.config_entry_id)
+    runtime = getattr(entry, "runtime_data", None)
+    prices = getattr(runtime, "prices", None)
+    if not isinstance(prices, dict) or not runtime.is_set():
+        return None
+    data = prices.get(entity_id)
+    generation = getattr(runtime, "generation", None)
+    if not isinstance(data, dict) or not generation:
+        return None
+    zone = entry.options.get("zone", entry.data.get("zone"))
+    if (
+        entry.domain != "pjm"
+        or entry.options.get("polling") != "optimized"
+        or row.unique_id != f"pjm_da_hrl_lmp_{zone}"
+        or data.get("entry") != row.config_entry_id
+        or data.get("entity") != entity_id
+        or data.get("generation") != generation
+        or data.get("zone") != zone
+    ):
+        return None
+    return data
+
+
+def _heartbeat(now, success, raw, evidence):
+    """Use only a locally reproducible deadline for the isolated future gap."""
+    fallback = success + 2 * GRACE
+    local = success.astimezone(CHICAGO)
+    if (
+        not isinstance(evidence, dict)
+        or evidence.get("version") != 1
+        or evidence.get("policy") != "optimized"
+        or evidence.get("failed") is not False
+        or evidence.get("as_of") != raw.get("as_of")
+        or evidence.get("zone") != raw.get("zone")
+        or evidence.get("day") != local.date().isoformat()
+        or local.date() != now.astimezone(CHICAGO).date()
+        or local.hour >= 11
+        or success > now
+    ):
+        return fallback
+    due = min(
+        success + 30 * MINUTE,
+        local.replace(hour=11, minute=0, second=0, microsecond=0).astimezone(UTC),
+    )
+    if timestamp(evidence.get("due")) != due:
+        return fallback
+    return due + 7 * MINUTE
+
+
+def validate(
+    now, combined, raw, combined_at, raw_at, settings, previous=None, *, evidence=None
+):
     """Return (planner quotes, masked, dashboard coverage, propagation start times)."""
     source = settings.get("raw_da")
     local = now.astimezone(CHICAGO)
@@ -206,6 +264,15 @@ def validate(now, combined, raw, combined_at, raw_at, settings, previous=None):
     )
     # PJM stops refetching after completion. Only incomplete curves need a polling heartbeat.
     stalled = bool(raw_missing) and (not success or now - success > 2 * GRACE)
+    if (
+        success
+        and raw_missing == missed == [day[-1]]
+        and day[-1] > hour(now)
+        and day[-1].astimezone(EASTERN).date() > today
+        and raw.get("price_stale") is False
+        and all(t in supply for t in day[:-1])
+    ):
+        stalled = now > _heartbeat(now, success, raw, evidence)
     defect = bool(invalid_supply or invalid_prices or malformed or broken or wrong_node)
     if rolling and raw and combined and not defect and (not bad_source):
         status = "synchronizing"

@@ -237,3 +237,78 @@ def test_pjm_budget_compatibility(version):
     data.update(curtailment_minutes_used=0, actual_activation_time="bad")
     assert "invalid" in peak_report(now, state)
     assert not peak_declarations(now, [("pjm", data, True)], 10 * MINUTE)
+
+
+@pytest.mark.parametrize(("h", "m", "wait"), [(4, 0, 30), (10, 55, 5), (10, 57, 3)])
+def test_optimized_deadline(h, m, wait):
+    now, raw, combined, ts = sample(h=h, minute=m)
+    raw.update(zone="COMED", price_stale=False)
+    raw["hourly_prices"].pop()
+    meta = dict(
+        version=1,
+        zone="COMED",
+        policy="optimized",
+        failed=False,
+        day=raw["lmp_day"],
+        as_of=raw["as_of"],
+        due=(now + wait * MINUTE).isoformat(),
+    )
+
+    def check(age, evidence):
+        return validate(
+            now + age * MINUTE, combined, raw, now, now, DEFAULTS, evidence=evidence
+        )[2]["warning"]
+
+    assert not check(wait + 7, meta)
+    assert check(wait + 7.01, meta)
+    for change in (
+        {"policy": "compatibility"},
+        {"failed": True},
+        {"as_of": "bad"},
+        {"due": (now + 90 * MINUTE).isoformat()},
+        {"day": "wrong"},
+        {"zone": "AEP"},
+        {"version": 2},
+    ):
+        assert check(13, {**meta, **change})
+    assert check(13, None)
+    raw["hourly_prices"].pop(h)
+    assert check(1, meta)
+
+
+def test_match_pjm_entry_generation():
+    from custom_components.hvac_manager.coverage import polling_evidence
+
+    entity = DEFAULTS["raw_da"]
+    row = SimpleNamespace(
+        platform="pjm",
+        config_entry_id="pjm_entry",
+        disabled_by=None,
+        unique_id="pjm_da_hrl_lmp_COMED",
+    )
+    registry = SimpleNamespace(async_get=lambda _: row)
+    data = {
+        "entity": entity,
+        "entry": "pjm_entry",
+        "generation": "one",
+        "zone": "COMED",
+    }
+    runtime = SimpleNamespace(
+        generation="one", prices={entity: data}, is_set=lambda: True
+    )
+    entry = SimpleNamespace(
+        domain="pjm",
+        options={"polling": "optimized"},
+        data={"zone": "COMED"},
+        runtime_data=runtime,
+    )
+    hass = SimpleNamespace(
+        config_entries=SimpleNamespace(async_get_entry=lambda _: entry)
+    )
+    assert polling_evidence(hass, registry, entity) == data
+    for field in data:
+        runtime.prices[entity] = {**data, field: "wrong"}
+        assert polling_evidence(hass, registry, entity) is None
+    runtime.prices[entity] = data
+    entry.runtime_data = None
+    assert polling_evidence(hass, registry, entity) is None
