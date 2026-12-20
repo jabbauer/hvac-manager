@@ -1,5 +1,7 @@
 """Bounded, prospective Shadow scoring. Never used for training or control."""
 
+import hashlib
+import json
 from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import timedelta
@@ -59,6 +61,7 @@ class Window:
     mismatch: float = 0
     unknown: bool = False
     gap: bool = False
+    active: bool = False
 
     def advance(self, start, stop, action):
         stop = min(stop, self.due)
@@ -71,6 +74,8 @@ class Window:
                 self.unknown = True
             elif expected != action:
                 self.mismatch += duration
+            elif action in ("heat1", "heat2", "cooling") and duration > 0:
+                self.active = True
             if end <= stop:
                 self.path.popleft()
             start = end
@@ -93,17 +98,31 @@ class Window:
 class Performance:
     """One frozen origin per UTC quarter. Only daily aggregates survive restarts."""
 
-    def __init__(self, history):
+    def __init__(self, history, settings=None):
         self.history = history
         self.pending = []
         self.previous = None
         self.day = None
         self.last_slot = history.get("score_slot", -1)
+        self.configure(settings or {})
         for rows in history.get("score_days", {}).values():
             for row in rows.values():
                 # In-flight intervals cannot be reconstructed across downtime.
                 if count := row.pop("pending", 0):
                     row["gap"] = row.get("gap", 0) + count
+
+    def configure(self, settings):
+        # Equipment settings can change at runtime. Keep only the current
+        # cohort, preserving the issue watermark across reloads.
+        stable = {k: v for k, v in settings.items() if not k.startswith("_")}
+        encoded = json.dumps(stable, sort_keys=True, default=str).encode()
+        scope = hashlib.sha256(encoded).hexdigest()[:16]
+        if self.history.get("score_scope") != scope:
+            self.pending.clear()
+            self.previous = None
+            self.history["score_scope"] = scope
+            self.history.pop("score_days", None)
+            self.history.pop("score_origins", None)
 
     def bucket(self, window):
         days = self.history.setdefault("score_days", {})
@@ -154,6 +173,8 @@ class Performance:
                 break
         if not available:
             return
+        origins = self.history["score_origins"][self.day]
+        origins[str(slot)] = snap.model_version
         self.last_slot = self.history["score_slot"] = slot
         for _, window in available.values():
             row = self.bucket(window)
@@ -168,10 +189,21 @@ class Performance:
         if self.day != day.isoformat():
             self.day = day.isoformat()
             oldest = (day - timedelta(days=KEEP_DAYS - 1)).isoformat()
-            days = self.history.get("score_days", {})
-            for key in list(days):
-                if key < oldest:
-                    del days[key]
+            for section in ("score_days", "score_origins"):
+                days = self.history.get(section, {})
+                for key in list(days):
+                    if key < oldest:
+                        del days[key]
+        slot = int(now // QUARTER)
+        if (
+            shadow
+            and slot > self.last_slot
+            and snap.indoor is not None
+            and isfinite(snap.indoor)
+        ):
+            self.history.setdefault("score_origins", {}).setdefault(
+                self.day, {}
+            ).setdefault(str(slot), None)
         if self.previous:
             start, action, invalid = self.previous
             remaining = []
@@ -193,6 +225,8 @@ class Performance:
                 outcome = window.outcome(now, snap.indoor)
                 row[outcome] = row.get(outcome, 0) + 1
                 if outcome == "matched":
+                    kind = "active" if window.active else "passive"
+                    row[kind] = row.get(kind, 0) + 1
                     error = window.predicted - snap.indoor
                     for metric, value in (
                         ("absolute", abs(error)),
@@ -207,20 +241,41 @@ class Performance:
             else None
         )
 
-    def summary(self):
+    def summary(self, season=None):
+        def period(day):
+            return ("winter", "spring", "summer", "fall")[int(day[5:7]) % 12 // 3]
+
+        origins = self.history.get("score_origins", {})
+        dates = [day for day in origins if not season or period(day) == season]
+        eligible = sum(len(origins[d]) for d in dates)
         results = []
         for minutes in HORIZONS:
             totals = Counter()
-            for rows in self.history.get("score_days", {}).values():
-                totals.update(rows.get(str(minutes), {}))
+            for day, rows in self.history.get("score_days", {}).items():
+                if not season or period(day) == season:
+                    totals.update(rows.get(str(minutes), {}))
             count = totals["matched"]
             results.append(
                 {
                     "minutes": minutes,
+                    "eligible": eligible,
+                    "unissued": eligible
+                    - sum(
+                        totals[k]
+                        for k in (
+                            "matched",
+                            "different",
+                            "unverified",
+                            "gap",
+                            "pending",
+                        )
+                    ),
                     **{
                         key: totals[key]
                         for key in (
                             "matched",
+                            "active",
+                            "passive",
                             "different",
                             "unverified",
                             "gap",

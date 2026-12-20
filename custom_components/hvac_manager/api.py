@@ -185,6 +185,13 @@ def view(manager):
         "owned_pause": ctl.owned_pause,
         "pending": asdict(ctl.pending) if ctl.pending else None,
         "acknowledged": asdict(ctl.acknowledged) if ctl.acknowledged else None,
+        "performance_seasons": {
+            season: rows
+            for season in ("winter", "spring", "summer", "fall")
+            if (rows := manager.performance.summary(season))[0]["eligible"]
+        }
+        if getattr(manager, "performance", None)
+        else {},
         "performance": manager.performance.summary()
         if getattr(manager, "performance", None)
         else [],

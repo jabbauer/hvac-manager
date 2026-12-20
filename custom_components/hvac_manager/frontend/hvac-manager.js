@@ -578,6 +578,7 @@ function performancePanel(data) {
       <div class="top"><h3>${r.minutes} min</h3><small>${r.matched} of ${completed} matched</small></div>
       ${r.matched ? `${bar("Forecast",r.absolute,"blue")}${bar("Unchanged",r.persistence,"gray")}
         <small>Bias ${error(r.signed)}</small>` : "<p>Waiting for matched operation.</p>"}
+      ${numeric(r.eligible)?`<p class="note">${r.active} active · ${r.passive} passive · ${r.unissued} without a forecast so far out of ${r.eligible} observed Shadow quarters</p>`:""}
       <p class="note">${r.pending} pending · ${r.different} different operation · ${r.unverified} unverified stage · ${r.gap} incomplete</p>
     </article>`;
   }).join("");

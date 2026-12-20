@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant import loader
+from homeassistant.components.websocket_api.messages import message_to_json_bytes
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.helpers import frame
@@ -21,6 +22,7 @@ from custom_components.hvac_manager.api import subscribe, view
 from custom_components.hvac_manager.const import CHICAGO, DEFAULTS, DOMAIN
 from custom_components.hvac_manager.coordinator import Manager
 from custom_components.hvac_manager.model import Model
+from custom_components.hvac_manager.types import Demand, Plan, PlanStep
 
 
 async def test_t13_entry_load_unload(hass, enable_custom_integrations, monkeypatch):
@@ -42,6 +44,38 @@ async def test_t13_entry_load_unload(hass, enable_custom_integrations, monkeypat
     manager = entry.runtime_data
     assert manager.snapshot.indoor == 70
     assert manager.control.mode == "shadow"
+    await hass.async_block_till_done()
+    payload = json.loads(message_to_json_bytes(view(manager)))
+    assert payload["performance"][0]["eligible"] == 1
+    assert len(payload["performance_seasons"]) == 1
+    assert manager.plan is not None
+
+    def frozen_plan(snap, *_args):
+        return Plan(
+            snap.revision,
+            snap.now,
+            snap.now + timedelta(minutes=5),
+            (
+                PlanStep(
+                    snap.now,
+                    snap.now + timedelta(minutes=30),
+                    Demand("heat"),
+                    69,
+                    40,
+                    action="idle",
+                ),
+            ),
+        )
+
+    with patch.object(coordinator, "build_plan", frozen_plan):
+        manager.request_plan()
+        await manager.worker
+        manager.request_plan()
+        await manager.worker
+    payload = json.loads(message_to_json_bytes(view(manager)))
+    assert payload["performance"][0]["pending"] == 1
+    assert payload["performance"][1]["unissued"] == 1
+    assert len(manager.performance.pending) == 1
     calls = async_mock_service(hass, "climate", "set_temperature")
     await hass.services.async_call(DOMAIN, "set_hold", {"target": 72}, blocking=True)
     assert view(manager)["actual"]["hold"]["target"] == 72

@@ -87,6 +87,7 @@ def test_stage_attribution(actual, stage, reason):
             scores.issue(snap, forecast("heating"))
     result = scores.summary()[0]
     assert result[reason] == 1
+    assert result["active"] == int(reason == "matched")
     assert result["absolute"] == (1 if reason == "matched" else None)
 
 
@@ -139,3 +140,67 @@ def test_partial_fan_tail_and_one_minute_total_tolerance():
             if i == 0:
                 scores.issue(snap, plan)
         assert scores.summary()[0][expected] == 1
+
+
+def test_missing_plans_season_boundary_and_config_reload():
+    history = {}
+    settings = {"thermostat": "climate.private", "_weather_unavailable": False}
+    scores = Performance(history, settings)
+    for i in range(31):
+        snap = replace(
+            reading(i),
+            now=T.replace(month=12, hour=5, minute=45) + timedelta(minutes=i),
+            model_version=17,
+        )
+        scores.observe(snap, True)
+        if not i:
+            plan = forecast()
+            delta = snap.now - T
+            plan = replace(
+                plan,
+                created=snap.now,
+                valid_until=snap.now + timedelta(minutes=5),
+                steps=tuple(
+                    replace(s, start=s.start + delta, end=s.end + delta)
+                    for s in plan.steps[:6]
+                ),
+            )
+            scores.issue(snap, plan)
+    assert scores.summary("fall")[0]["passive"] == 1
+    assert scores.summary("winter")[0]["unissued"] == 2
+    assert scores.summary()[1]["unissued"] == 3
+    assert "climate.private" not in str(history)
+    assert list(history["score_origins"]["2026-11-30"].values()) == [17]
+    scores = Performance(history, dict(settings, _weather_unavailable=True))
+    assert scores.summary()[0]["eligible"] == 3
+    scores.configure({"thermostat": "climate.changed"})
+    assert not scores.summary()[0]["eligible"]
+    assert not scores.summary()[0]["matched"]
+    assert "score_slot" in history
+
+
+def test_bounded_overlapping_windows_and_no_unobserved_quarters():
+    scores = Performance({})
+    for i in range(241):
+        snap = reading(i)
+        scores.observe(snap, True)
+        if i % 15 == 0:
+            plan = forecast()
+            dt = timedelta(minutes=i)
+            scores.issue(
+                snap,
+                replace(
+                    plan,
+                    created=snap.now,
+                    valid_until=plan.valid_until + dt,
+                    steps=tuple(
+                        replace(s, start=s.start + dt, end=s.end + dt)
+                        for s in plan.steps
+                    ),
+                ),
+            )
+        assert len(scores.pending) <= 18
+    assert [r["matched"] for r in scores.summary()] == [15, 13, 5]
+    scores.observe(reading(245, temp=None), True)
+    scores.observe(reading(300), False)
+    assert all(r["eligible"] == 17 and r["pending"] == 0 for r in scores.summary())

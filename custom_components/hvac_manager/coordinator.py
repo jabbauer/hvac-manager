@@ -201,7 +201,7 @@ class Manager:
         self.learning_saved_version = self.learning.version
         self.metrics = Metrics(self.records.history)
         self.dashboard = Dashboard(self.hass, self.settings)
-        self.performance = Performance(self.records.history)
+        self.performance = Performance(self.records.history, self.settings)
         self.experiments = ShadowEvidence(
             self.records.history,
             (
@@ -1242,6 +1242,8 @@ class Manager:
             self.settings = equipment_settings(
                 self.configured_settings, self.ecobee, automatic
             )
+            if scores := getattr(self, "performance", None):
+                scores.configure(self.settings)
         self.settings["_stage_unpaired"] = bool(
             self.settings.get("stage_source") and selected is None
         )
