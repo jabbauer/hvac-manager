@@ -219,6 +219,16 @@ For a frozen scenario, copy the [synthetic case](tests/synthetic_summer.json) ou
 
 The lab tests up to 32 schedules against occupied cooling with six hours of recovery. Each solver reports costs in dollars, recovery kWh, starts, runtime in minutes and rejection reasons. The common choice maximizes the least saving across nominal and conservative paths at both one-minute and five-minute resolution. A schedule must pass both solvers, including timing, humidity, equivalent terminal state and the five-minute cost floor. An unavailable reference suppresses the comparison. These are conditional estimates with fixed power and assumed thermal response. They do not establish household savings, scenario probabilities or permission to control equipment.
 
+## Offline thermal study
+
+Run `python -m custom_components.hvac_manager.thermal_lab ../intervals.private.json` in the same environment. Keep observations outside Git. Supply an object with `cutoffs` (at least two increasing offset-aware Chicago midnights), optional `assumed_kw`, and `intervals` in time order. The first cutoff ends training. Subsequent dates divide independent reporting periods. See [generated examples](tests/test_thermal_lab.py).
+
+Each disjoint 10 to 30 minute interval needs offset-aware start and end times, initial air, final air and outside temperatures in °F (`air`, `final`, `outside`), wind in mph, true `closed` and `continuous` flags and mode idle, small, large, cool or fan. Derive these flags from complete contact and equipment history. Active calls require original `call_start` and `call_end` across all stages. Heating requires continuous `stage_since` and `stage_quality` of Ecobee stage 1 or Ecobee stage 2. Discard mixed and uncertain intervals before importing. The lab excludes the first seven minutes of each verified stage and whole calls straddling a cutoff.
+
+Optional predictors are delayed WeatherFlow irradiance in W/m² (`lag_solar`, `solar_source` set to weatherflow), CO₂ in ppm (`co2`) and PM2.5 in µg/m³ (`pm`). Include the original availability timestamp for each with the suffix `_available`. Use only values available at the interval start. Supply `rh`, `outside_rh`, `final_rh` in percent for moisture analysis. Dedicated compressor readings require `kw` with `power_source` set to compressor_meter. Missing model results are null.
+
+The envelope estimates hourly room response using temperature differences, wind and a slow state with a training-selected time constant. Furnace and compressor offsets are incremental room rates in °F/hour. The lab refits the existing regression on matched intervals. Errors are prediction minus observation, in °F, kW or RH points. Humidity comparisons use the measured endpoint temperature to isolate moisture dynamics. Exposure hours weight endpoint classifications by interval duration. Improvement in two later blocks is a screening result only. No coefficients are installed.
+
 ## Validate locally
 
 An orderly Home Assistant shutdown saves the control state, learning, model, observation history, and rates before completion. Completed fits and committed preference changes are saved promptly. The manager schedules a new plan from fresh inputs after restart. An abrupt power loss can lose observations since the last successful checkpoint, normally up to 15 minutes.
