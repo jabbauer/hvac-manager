@@ -308,7 +308,7 @@ def replay(
             if demands == reference:
                 continue
             if expired and expired():
-                return Replay("budget",evaluated)
+                return Replay("budget", evaluated)
             paths = evaluate(demands)
             evaluated += 1
             if not all(timing_ok(path.steps, snap, settings) for path in paths):
@@ -337,7 +337,7 @@ def replay(
             else:
                 rejected.append((lead * 15, offset, "savings_floor"))
     if expired and expired():
-        return Replay("budget",evaluated)
+        return Replay("budget", evaluated)
     return Replay(
         "reference" if winner is base else "precool",
         evaluated,

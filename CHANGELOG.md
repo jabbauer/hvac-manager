@@ -1,5 +1,11 @@
 # Release notes
 
+## v0.5.0b1 (local candidate)
+
+- Added prospective Shadow temperature scoring, separate active and passive counts, missing-origin coverage and deadline checks.
+- Added offline thermal studies and signed-price cooling replay with compressor timing, moisture and six-hour recovery checks.
+- Added a Shadow cooling comparison using confirmed PJM supply and combined retail prices, verified weather timestamps, separate training and evaluation windows and correlated scenario draws. Insufficient evidence suppresses recommendations. Automatic demands are unchanged.
+
 ## v0.4.0
 
 - Added a Chicago daily timeline, separate weather and humidity comparisons, and an idle heat-loss chart. Last known indoor readings stay visible with timestamps and age. Existing control freshness checks still apply.

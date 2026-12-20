@@ -579,7 +579,8 @@ function coolingPanel(study) {
     comfort_or_protection:"A comfort request or protection takes priority."
   };
   const a=study.selected,b=study.reference;
-  const title="<h3>Cooling study · Shadow</h3>";
+  const title="<h3>Cooling study · Shadow</h3>"+(numeric(study.peak_kwh)?
+    `<p class="note">Mandatory protection displaces an estimated ${fixed(study.peak_kwh,2)} kWh during declared hours. Excludes rebound and capacity credits.</p>`:"");
   if(study.status!=="precool" || !a || !b)
     return title+`<p class="note">${escape(reasons[study.status]??readable(study.status))}</p>`;
   return title+`<dl>${list([

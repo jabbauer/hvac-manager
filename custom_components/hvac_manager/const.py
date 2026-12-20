@@ -81,5 +81,5 @@ EQUIPMENT = (
     "deadband",
 )
 ASSET = "/hvac_manager_assets/hvac-manager.js"
-ASSET_MODULE = f"{ASSET}?v=0.4.0"
+ASSET_MODULE = f"{ASSET}?v=0.5.0b1"
 SIGNAL_SNAPSHOT = f"{DOMAIN}_snapshot"

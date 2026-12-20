@@ -1,6 +1,6 @@
 """Bounded cooling experiment. No access to HA services or Automatic decisions."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from math import isfinite
 from random import Random
@@ -108,6 +108,28 @@ def assess(path, snap, settings, bounds, end, max_rh):
     )
 
 
+def displaced_energy(snap, grid, target, model, settings, bounds, max_rh):
+    """Gross compressor energy in mandatory hours without curtailment, counted once."""
+    if not any(p.start < grid[-1] and p.end > snap.now for p in snap.peaks):
+        return None
+    free = replace(snap, peaks=())
+    path = simulate(
+        free,
+        grid,
+        baseline_schedule(free, grid, settings, Demand("cool", target)),
+        model,
+        settings,
+        {},
+        bounds,
+        exact_timers=True,
+    )
+    if not assess(path, free, settings, bounds, grid[-1], max_rh):
+        return None
+    return sum(
+        s.kwh for s in path.steps if any(p.start <= s.start < p.end for p in snap.peaks)
+    )
+
+
 def summarize(costs, recovery, successes):
     average = mean(costs)
     downside = mean(sorted(costs, reverse=True)[:2]) - average
@@ -211,8 +233,6 @@ def rank(
     )
     ref = (0, 0)
     keys = [ref] + [k for k in keys if k != ref][:3]
-    if len(keys) == 1:
-        return stop("no_common_saving")
     grid = sorted(
         set(schedule_grid(snap, horizon))
         | {event.start, event.end}
@@ -239,6 +259,11 @@ def rank(
         settings.get("ecobee_thresholds") or {}
     ):
         settings["last_cooling_end"] = snap.now - settings["action_minutes"] * MINUTE
+    avoided = displaced_energy(snap, grid, target, model, settings, bounds, max_rh)
+    if expired():
+        return stop("budget")
+    if len(keys) == 1:
+        return {**stop("no_common_saving"), "peak_kwh": avoided}
     rng = Random(seed)
     costs = {k: [] for k in keys}
     recovery = {k: [] for k in keys}
@@ -332,4 +357,5 @@ def rank(
         "recovery_end": horizon.isoformat(),
         "power_basis": "scenario" if power_kw is not None else "fixed",
         "protection_credit": None,
+        "peak_kwh": avoided,
     }

@@ -575,7 +575,7 @@ def fake_manager():
     )
 
 
-def test_withdraw_cooling_job_on_lost_supply_or_changed_mode():
+async def test_withdraw_cooling_job_on_lost_supply_or_changed_mode():
     async def race():
         manager = fake_manager()
         worker = shadow.CoolingShadow()
@@ -608,7 +608,7 @@ def test_withdraw_cooling_job_on_lost_supply_or_changed_mode():
         worker.refresh(manager, snap, rates, ())
         assert worker.view["status"] == "inactive" and worker.task is None
 
-    asyncio.run(race())
+    await race()
 
 
 def test_frame_requires_weather_issue_and_no_competing_recovery():
@@ -621,3 +621,67 @@ def test_frame_requires_weather_issue_and_no_competing_recovery():
     assert shadow.frame(m, revised, da, ())[0] == "missing_weather_history"
     m.shadow["deadline"] = END
     assert shadow.frame(m, snap, da, ())[0] == "comfort_or_protection"
+
+
+def test_coincident_protection_counts_only_declared_energy_once():
+    p = Peak("p", START, END, START - 10 * MINUTE, ("pjm",), NOW)
+    c = replace(p, id="c", sources=("comed",))
+    protected = replace(SNAP, peaks=(p, c))
+    grid = lab.schedule_grid(protected, END + 6 * HOUR)
+    displaced = risk.displaced_energy(
+        protected, grid, 76, MODEL, EQUIPMENT, (71, 82), 60
+    )
+    assert displaced > 0
+    assert displaced == risk.displaced_energy(
+        replace(SNAP, peaks=(p,)), grid, 76, MODEL, EQUIPMENT, (71, 82), 60
+    )
+    assert risk.displaced_energy(SNAP, grid, 76, MODEL, EQUIPMENT, (71, 82), 60) is None
+    result = trial(protected)
+    assert result["peak_kwh"] == pytest.approx(displaced)
+    assert result.get("protection_credit") is None
+
+
+def test_worker_separates_training_and_scenario_history(monkeypatch):
+    from threading import Event
+
+    samples = tuple(SAMPLES)
+    evidence = {"hourly": [], "weather": [], "observations": []}
+    for row in samples:
+        stamp = row["hour"]
+        evidence["hourly"].append(dict(hour=stamp, final=0.1, final_at=stamp + 3600))
+        evidence["weather"].append(
+            dict(
+                hour=stamp,
+                weather=0.0,
+                thermal=0.0,
+                issued=stamp - 1,
+                observed_at=stamp + 60,
+                thermal_at=stamp + 3600,
+                price_estimate=0.1,
+            )
+        )
+    cutoff = risk.scenario_holdout_start(samples, NOW.timestamp())
+    evidence["observations"] = [
+        dict(time=cutoff + dt, source=source)
+        for dt in (-1, 0, 1)
+        for source in ("paired", "unrelated")
+    ]
+
+    def fit(model, rows):
+        assert model == Model()
+        assert rows == [dict(time=cutoff - 1, source="paired")]
+        return MODEL
+
+    monkeypatch.setattr(shadow, "train", fit)
+    result = shadow.study(
+        SNAP,
+        dict(EQUIPMENT, source="paired"),
+        (71, 82),
+        76,
+        QUOTES,
+        EVENT,
+        evidence,
+        Event(),
+        monotonic() + 5,
+    )
+    assert result["status"] == "precool"

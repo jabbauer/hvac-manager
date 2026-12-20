@@ -204,6 +204,14 @@ The Performance tab compares each frozen forecast with a second prediction that 
 
 Each observed UTC quarter with a finite Shadow indoor reading counts once. Missing forecasts appear separately at 30, 60 and 180 minutes. The current quarter can still acquire its first forecast. Offline periods are outside the denominator. A restart marks saved in-flight windows incomplete. The local history keeps model versions by origin, a fingerprint of configuration and 30 Chicago dates. Changed settings start a fresh cohort. The snapshot exposes meteorological seasons in `performance_seasons`.
 
+## Cooling study in Shadow
+
+The [commissioning checklist](COMMISSIONING.md) covers source checks, observation and rollback. The study runs only in Shadow with a cooling target, available equipment evidence and no competing hold or return deadline. It uses confirmed day-ahead retail and raw PJM pairs. A current WeatherFlow observation may cover the remainder of the current hour. Future forecast hours require both issue and receipt timestamps. A WeatherFlow installation exposing only retrieval time will show a suppression reason.
+
+The worker fits a separate response model using source-matched observations from before the residual holdout. It tests the highest-priority upcoming event, favors mandatory protection, and ranks at most three jointly eligible changes against occupied cooling. It draws 20 shared weather, thermal and price paths using four-hour blocks from at least 14 local dates. Each draw uses both nominal and conservative simulation. A candidate needs 18 comfortable draws, equivalent terminal conditions, no higher paired path cost and no timing or protection violations. The score adds one quarter of the difference between the worst-decile mean and the overall mean to the overall mean. The five-second job limit includes queue time. Superseded results cannot restore a withdrawn estimate.
+
+The panel shows the simulation's runtime and cost. Mandatory displacement estimates gross compressor kWh in protected hours against an uncurtailed simulation. This quantity excludes rebound. Both sides of the price-shifting comparison include protection and recovery. No capacity or transmission credit is assigned. The separate recovery check uses matching equipment operation at the actual deadline and 15 minutes later. Revisions cannot rewrite an issued path. That check expires after a day or on restart.
+
 ## Offline cooling experiments
 
 Run from the repository root with the Home Assistant test dependencies installed. The example has invented conditions and prices. Neither command connects to Home Assistant.
