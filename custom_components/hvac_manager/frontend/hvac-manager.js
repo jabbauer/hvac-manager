@@ -584,6 +584,7 @@ function coolingPanel(study) {
   if(study.status!=="precool" || !a || !b)
     return title+`<p class="note">${escape(reasons[study.status]??readable(study.status))}</p>`;
   return title+`<dl>${list([
+    ["Event signals",(study.reasons??[]).map(s=>({price:"Retail price",protected:"Mandatory protection",predicted:"Forecast only"})[s]).filter(Boolean).join(" · ")||"Unavailable"],
     ["Start preparation",labelTime(a.effective_start)],
     ["Lower target by",fixed(a.offset_f)+" °F"],
     ["Event",labelTime(study.event_start)+" – "+labelTime(study.event_end)],

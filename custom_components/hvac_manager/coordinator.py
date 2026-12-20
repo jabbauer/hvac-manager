@@ -29,6 +29,7 @@ from pypdf.errors import PyPdfError
 from .actuator import Actuator, commanded_echo
 from .comparison import required_horizon
 from .const import CHICAGO, DEFAULTS, DOMAIN, EQUIPMENT, POLICY, SIGNAL_SNAPSHOT
+from .cooling_risk import advisory
 from .cooling_shadow import CoolingShadow
 from .coverage import polling_evidence, validate
 from .dashboard import Dashboard
@@ -1570,7 +1571,19 @@ class Manager:
             if self.control.mode == "shadow" and actual.mode == "cool":
                 try:
                     # Mandatory intervals already include the supervisor's locks and releases.
-                    cooling.refresh(self, self.snapshot, da, ())
+                    signals = advisory(
+                        self.snapshot,
+                        sources,
+                        lead,
+                        self.control.released,
+                        hour_ending=tuple(
+                            k
+                            for k in ("pjm", "comed")
+                            if self.settings.get(f"{k}_hour_ending")
+                        ),
+                        report_times={k: reported(state(k)) for k in ("pjm", "comed")},
+                    )
+                    cooling.refresh(self, self.snapshot, da, signals)
                 except (TypeError, KeyError, ValueError, ArithmeticError):
                     cooling.clear("unavailable")
                     _LOGGER.exception("Cooling inputs unavailable")

@@ -30,13 +30,23 @@ class Event:
 
 def advisory(snap, sources, lead, released, *, hour_ending=(), report_times=None):
     """Read provider evidence without changing the supervisor's committed intervals."""
+    # Read the live forecast independently of any earlier locked hour.
+    # Validate provider freshness, risk flag, hour convention and daily cap
+    # through the same decoder. Never pass this copy back to the supervisor.
+    predictions = [
+        (name, {**data, "prediction_time_locked": False}, fresh)
+        for name, data, fresh in sources
+        if data.get("predicted_peak_time")
+    ]
     declared = peak_declarations(
-        snap.now, sources, lead, hour_ending=hour_ending, report_times=report_times
+        snap.now, predictions, lead, hour_ending=hour_ending, report_times=report_times
     )
     return tuple(
         p
         for p in declared
         if p.id not in released
+        and p.start > snap.now
+        and not any(peak.start <= p.start < peak.end for peak in snap.peaks)
         and all(label.endswith(": predicted") for label in p.sources)
     )
 

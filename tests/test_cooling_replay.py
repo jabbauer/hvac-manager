@@ -685,3 +685,35 @@ def test_worker_separates_training_and_scenario_history(monkeypatch):
         monotonic() + 5,
     )
     assert result["status"] == "precool"
+
+
+def test_revised_advisory_preserves_lock_and_never_forces_off():
+    from custom_components.hvac_manager.supervisor import peak_declarations
+
+    data = dict(
+        high_risk_day=True,
+        prediction_time_locked=True,
+        locked_peak_time=START.isoformat(),
+        predicted_peak_time=END.isoformat(),
+        last_success=NOW.isoformat(),
+        peak_hour_active=False,
+    )
+    sources = [("comed", data, True)]
+    lead = 10 * MINUTE
+    locked = peak_declarations(NOW, sources, lead)
+    snap = replace(SNAP, peaks=locked)
+    signals = risk.advisory(snap, sources, lead, {})
+    assert len(signals) == 1 and signals[0].start == END
+    assert data["prediction_time_locked"] and locked[0].start == START
+    assert not risk.advisory(snap, sources, lead, {signals[0].id})
+    assert not risk.advisory(snap, [("comed", data, False)], lead, {})
+    assert not risk.advisory(
+        snap,
+        [("comed", dict(data, predicted_peak_time=START.isoformat()), True)],
+        lead,
+        {},
+    )
+    schedule = lab.baseline_schedule(
+        snap, [START, END, END + HOUR], EQUIPMENT, Demand("cool", 76)
+    )
+    assert [d.mode for d in schedule] == ["off", "cool"]
