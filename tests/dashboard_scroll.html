@@ -51,6 +51,7 @@
   for(const width of [390,900]){
     viewport.style.width=`${width}px`;
     for(const page of ["Today","Conditions","Heat loss"]){
+      viewport.scrollTop=0;
       view.pageName=page;
       view.render();
       for(const id of ["data","actions","return-learning","details"]){
@@ -72,6 +73,28 @@
     }
   }
 
+  viewport.style.width="390px";
+  viewport.scrollTop=0;
+  view.pageName="Today";
+  find("#data").parentElement.open=true;
+  view.render();
+  await frame();
+  viewport.scrollTop+=find("#data h2").getBoundingClientRect().top+100;
+  await frame();
+  const chart=panel.querySelector("[data-plot] svg");
+  const position=viewport.scrollTop;
+  for (const indoor of [71.1,71.2,71.3]) {
+    view.data.actual.indoor=indoor;
+    view.render();
+    await frame();
+    if (!chart.isConnected || !find("#data").textContent.includes(String(indoor)) ||
+        viewport.scrollTop!==position) throw Error("Offscreen update moved the mobile view");
+  }
+  viewport.scrollTop=0;
+  await frame();
+  await frame();
+  if (!panel.querySelector(".strip").textContent.includes("71.3") || view.chartPending)
+    throw Error("Chart did not resume with the latest reading");
   document.querySelector("#result").textContent="PASS";
 })().catch(error=>{document.querySelector("#result").textContent=error.message;});
 </script>

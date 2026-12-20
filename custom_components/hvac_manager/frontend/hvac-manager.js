@@ -851,13 +851,26 @@ class HVACManagerView extends HTMLElement {
     this.shadowRoot.addEventListener("click", (event) => this.click(event));
   }
 
-  connectedCallback() { this.connect(); }
+  connectedCallback() {
+    const charts = this.shadowRoot.querySelector("#charts");
+    // The companion app scrolls inside a nested view. Rebuilding charts above
+    // that view can shift the expanded sections under the user's finger.
+    this.chartObserver = new IntersectionObserver(entries => {
+      if (!this.isConnected || !entries.at(-1).isIntersecting || !this.chartPending) return;
+      this.chartPending = false;
+      if (this.data) dayPanel(this, charts);
+    });
+    this.chartObserver.observe(charts);
+    this.connect();
+  }
 
   disconnectedCallback() {
     this.generation = (this.generation || 0) + 1;
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.connected = false;
+    this.chartObserver?.disconnect();
+    this.chartPending = false;
     this.dayResize?.disconnect();
     this.returnStatus = null;
     this.returnMessage = "";
@@ -1021,6 +1034,7 @@ class HVACManagerView extends HTMLElement {
   }
 
   clearCharts() {
+    this.chartPending = false;
     this.shadowRoot.querySelector("#charts")?.replaceChildren();
     this.dayResize?.disconnect();
     this.shadowRoot.querySelector("#legacy").replaceChildren();
@@ -1028,7 +1042,14 @@ class HVACManagerView extends HTMLElement {
   }
 
   renderCharts(data) {
-    dayPanel(this,this.shadowRoot.querySelector("#charts"));
+    const charts = this.shadowRoot.querySelector("#charts");
+    if (charts.firstElementChild && charts.getBoundingClientRect().bottom < 0) {
+      this.chartPending = true;
+      this.dayResize?.disconnect();
+    } else {
+      this.chartPending = false;
+      dayPanel(this,charts);
+    }
     const container = this.shadowRoot.querySelector("#legacy");
     const extra = this.shadowRoot.querySelector("#plot-options");
     extra.hidden = this.chartEngine !== "plotly" || this.plotlyFailed === true || !customElements.get("plotly-graph");
