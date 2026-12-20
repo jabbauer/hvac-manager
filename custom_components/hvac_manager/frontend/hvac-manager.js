@@ -384,6 +384,15 @@ main button:hover,main summary:hover {color:var(--blue);background:var(--tint)}
 #charts i {display:inline-block;width:16px;vertical-align:middle;margin-right:4px;border-top:3px solid}
 #charts .twins {display:grid;gap:12px 24px;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))}
 #charts .graph {min-width:0}
+#charts .score-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));gap:12px;margin:16px 0}
+#charts .score-grid article {border-radius:12px;border:1px solid var(--line);padding:12px}
+#charts .score-grid h3 {margin:0}
+#charts .score-line {display:grid;grid-template-columns:76px 1fr 60px;align-items:center;gap:7px;font-size:12px;margin:12px 0}
+#charts .score-line div {background:var(--tint)}
+#charts .score-line b {display:block;height:9px;border-radius:3px}
+#charts .score-line strong {text-align:right}
+#charts .scoreboard>h3 {margin-top:22px}
+@container(max-width:390px){#charts nav {gap:4px} #charts nav button {font-size:12px;padding-inline:1px}}
 #charts svg {touch-action:pan-y;overflow:visible}
 #charts [data-plot] {cursor:crosshair}
 #charts text {fill:var(--muted);font-size:11px}
@@ -475,6 +484,13 @@ function refreshDayLayout(container, layout, html) {
   const template = document.createElement("template");
   template.innerHTML = html;
   const next = template.content;
+  const scores = next.querySelector(".scoreboard");
+  if (scores) {
+    updateRows(container.querySelector(".scoreboard"), scores.innerHTML);
+    container.querySelector("header small").textContent = next.querySelector("header small").textContent;
+    container.querySelector("header .badge").textContent = next.querySelector("header .badge").textContent;
+    return;
+  }
   const slots = "header .badge, header small, section .top, .strip, .note, .heading";
   const current = container.querySelectorAll(slots);
   next.querySelectorAll(slots).forEach((node,i) => {
@@ -548,6 +564,41 @@ function dayGraph(node, graph, day, select) {
   if(!loss) node.onclick=e=>select(Math.max(0,Math.min(day.n-1,Math.floor((e.clientX-node.getBoundingClientRect().left-L)*day.n/(R-L)))));
 }
 
+
+function performancePanel(data) {
+  const rows=data.performance ?? [];
+  const error=v=>numeric(v)?`${fixed(v,2)} °F`:"—";
+  const scale=Math.max(0.1,...rows.flatMap(r=>[r.absolute??0,r.persistence??0]));
+  const bar=(name,v,color)=>`<div class="score-line"><span>${name}</span>
+    <div><b style="width:${numeric(v)?100*v/scale:0}%;background:var(--${color})"></b></div>
+    <strong>${error(v)}</strong></div>`;
+  const cards=rows.map(r=>{
+    const completed=r.matched+r.gap+r.unverified+r.different;
+    return `<article>
+      <div class="top"><h3>${r.minutes} min</h3><small>${r.matched} of ${completed} matched</small></div>
+      ${r.matched ? `${bar("Forecast",r.absolute,"blue")}${bar("Unchanged",r.persistence,"gray")}
+        <small>Bias ${error(r.signed)}</small>` : "<p>Waiting for matched operation.</p>"}
+      <p class="note">${r.pending} pending · ${r.different} different operation · ${r.unverified} unverified stage · ${r.gap} incomplete</p>
+    </article>`;
+  }).join("");
+  return `<div class="scoreboard">
+    <div class="top"><h2>Indoor forecast accuracy</h2><small>Shadow · Last 30 Chicago dates</small></div>
+    <p class="note">Mean absolute error in °F. Shorter bars are better. “Unchanged” predicts the starting temperature throughout. Positive bias means the forecast was too warm.</p>
+    ${rows.length?`<div class="score-grid">${cards}</div>`:"<p>Performance measurements unavailable on this backend.</p>"}
+    <p class="note">One plan per quarter hour at most. We compare only windows with verified heating stages and at most one minute of different equipment operation. Missing data, open or unknown doors and interruptions are excluded. Overlapping windows share observations.</p>
+    <h3>Evidence and operating costs</h3>
+    <dl>${list([
+      ["Verified calls · stages 1 / 2",[1,2].map(k=>data.shadow_experiments?.calibration?.verified_calls?.[k]??"—").join(" / ")],
+      ["Today's estimated cost",numeric(data.totals.cost)?money(data.totals.cost):
+        numeric(data.totals.known?.cost)?`${money(data.totals.known.cost)} · partial`:"Unavailable"],
+      ["Recovery",data.shadow_recovery?.status?readable(data.shadow_recovery.status):"Unavailable"],
+      ["Scenario risk",data.shadow_experiments?.risk?.status?readable(data.shadow_experiments.risk.status):"Unavailable"]
+    ])}</dl>
+    <p class="note">Observed costs are estimates. Shadow proposals do not establish realized savings.</p>
+  </div>`;
+}
+
+
 function dayPanel(view,container) {
   const data=view.data, d=dailyData(data), {dashboard={},actual}=data;
   const {n,at,start,observed,weather,projected}=d;
@@ -589,6 +640,8 @@ function dayPanel(view,container) {
       graph("Equipment",[],{equipment:true,keys:[line("Heat","heat"),line("Cool","blue"),line("Fan","gray"),line("Idle / off","line"),line("Planned","heat",[],true)]})+
       graph("Electricity · ¢/kWh",[line("Expected","blue",d.expected,true),line("Day-ahead","purple",d.dayAhead,false,true)],
         {rates:d.rates,keys:[line("Observed estimate","green"),line("Expected","blue",[],true),line("Day-ahead •","purple")]});
+  } else if(page==="Performance"){
+    body=performancePanel(data);
   } else if(loss){
     const dots=dashboard.loss ?? [], curve=dashboard.curves?.[ref] ?? [];
     body=`<h2>Heat loss while idle · °F/h</h2>Indoor reference ${[67,69,71].map(t=>`<button data-ref="${t}" aria-pressed="${ref===t}">${t} °F</button>`).join("")}
@@ -614,10 +667,10 @@ function dayPanel(view,container) {
       </div>
       <small>${labelTime(ms(actual.now))} · Chicago</small>
     </div>
-    <nav aria-label="HVAC views">${["Today","Conditions","Heat loss"].map(p=>`<button type="button" data-page="${p}" aria-pressed="${page===p}">${p}</button>`).join("")}</nav>
+    <nav aria-label="HVAC views">${["Today","Conditions","Heat loss","Performance"].map(p=>`<button type="button" data-page="${p}" aria-pressed="${page===p}">${p}</button>`).join("")}</nav>
   </header>`;
   refreshDayLayout(container, `${page}-${graphs.length}`, `${header}
-    <section>${body}${loss?"":`<label>Hour <input type="range" min="0" max="${n-1}" value="${d.selected}"><output></output></label>
+    <section>${body}${loss||page==="Performance"?"":`<label>Hour <input type="range" min="0" max="${n-1}" value="${d.selected}"><output></output></label>
     <p class="note">Shaded area shows projections. ${d.peaks.length?"Orange marks peak protection. ":""}${after?"":"No current equipment plan. "}${page==="Today"?`Equipment coverage · ${duration(before)} observed, ${duration(after)} planned. Targets are model values. Past prices are combined estimates and may be provisional. Day-ahead dots show available quotes.`:"HomeKit readings hold until changed. Gaps indicate missing data. Weather forecasts start next hour."}</p>`}</section>`);
   if (restore && !container.contains(focused)) container.querySelector(restore)?.focus({preventScroll:true});
   const redraw=()=>dayPanel(view,container);

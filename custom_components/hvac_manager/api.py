@@ -185,6 +185,9 @@ def view(manager):
         "owned_pause": ctl.owned_pause,
         "pending": asdict(ctl.pending) if ctl.pending else None,
         "acknowledged": asdict(ctl.acknowledged) if ctl.acknowledged else None,
+        "performance": manager.performance.summary()
+        if getattr(manager, "performance", None)
+        else [],
         "dashboard": manager.dashboard.view(manager)
         if getattr(manager, "dashboard", None)
         else {},

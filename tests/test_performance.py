@@ -1,0 +1,141 @@
+"""Prospective evaluation never selects a revised plan after observing a result."""
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from custom_components.hvac_manager.performance import Performance
+from custom_components.hvac_manager.types import (
+    Demand,
+    Plan,
+    PlanStep,
+    Snapshot,
+    Thermostat,
+)
+
+T = datetime(2026, 11, 1, 6, 0, tzinfo=UTC)
+
+
+def reading(minute, action="idle", temp=68, stage=None):
+    return Snapshot(
+        T + timedelta(minutes=minute),
+        1,
+        Thermostat("heat", action, heating_stage=stage),
+        temp,
+        40,
+        34,
+        60,
+        (False, False),
+        quality={"Heating stage": f"Ecobee stage {stage}"},
+    )
+
+
+def forecast(action="idle", temp=67):
+    return Plan(
+        1,
+        T,
+        T + timedelta(minutes=5),
+        tuple(
+            PlanStep(
+                T + timedelta(minutes=i - 5),
+                T + timedelta(minutes=i),
+                Demand("heat"),
+                temp,
+                40,
+                action=action,
+                heating_stage=1 if action == "heating" else None,
+            )
+            for i in range(5, 181, 5)
+        ),
+    )
+
+
+def test_freeze_on_issue_and_preserve_denominator_through_fall_back():
+    history = {}
+    scores = Performance(history)
+    scores.observe(reading(0), True)
+    scores.issue(reading(0), replace(forecast(), revision=0))
+    assert not scores.pending
+    scores.issue(reading(0), forecast())
+    scores.issue(reading(0), forecast(temp=80))
+    for i in range(1, 181):
+        scores.observe(reading(i, temp=66.5), True)
+    for row in scores.summary():
+        assert row["matched"] == 1 and row["pending"] == 0
+        assert row["absolute"] == row["signed"] == 0.5
+        assert row["persistence"] == 1.5
+    assert Performance(history).summary() == scores.summary()
+
+
+@pytest.mark.parametrize(
+    "actual,stage,reason",
+    [
+        ("heating", 1, "matched"),
+        ("heating", 2, "different"),
+        ("heating", None, "unverified"),
+        ("idle", None, "different"),
+        (None, None, "gap"),
+    ],
+)
+def test_stage_attribution(actual, stage, reason):
+    scores = Performance({})
+    for i in range(31):
+        snap = reading(i, actual, stage=stage)
+        scores.observe(snap, True)
+        if not i:
+            scores.issue(snap, forecast("heating"))
+    result = scores.summary()[0]
+    assert result[reason] == 1
+    assert result["absolute"] == (1 if reason == "matched" else None)
+
+
+def test_restart_discontinuity_and_mode_exit():
+    history = {}
+    scores = Performance(history)
+    scores.observe(reading(0), True)
+    scores.issue(reading(0), forecast())
+    scores = Performance(history)
+    scores.observe(reading(0), True)
+    scores.issue(reading(0), forecast())
+    assert not scores.pending
+    assert all(r["gap"] == 1 for r in scores.summary())
+    scores.observe(reading(31 * 1440), True)
+    assert not history["score_days"]
+    scores = Performance({})
+    scores.observe(reading(0), True)
+    scores.issue(reading(0), forecast())
+    scores.observe(reading(1), False)
+    assert not scores.pending
+    assert all(r["gap"] == 1 for r in scores.summary())
+
+
+def test_missing_intervals_and_doors_exclude_even_if_endpoint_matches():
+    for kind in ["gap", "door", "late", "sensor"]:
+        scores = Performance({})
+        scores.observe(reading(0), True)
+        scores.issue(reading(0), forecast())
+        for i in range(1, 33):
+            if kind == "gap" and 10 <= i <= 13 or kind == "late" and 30 <= i <= 31:
+                continue
+            snap = reading(i, temp=None if kind == "sensor" and i == 30 else 67)
+            if kind == "door" and i == 7:
+                snap = replace(snap, doors=(False, True))
+            scores.observe(snap, True)
+        assert scores.summary()[0]["gap"] == 1
+        assert scores.summary()[0]["absolute"] is None
+
+
+def test_partial_fan_tail_and_one_minute_total_tolerance():
+    for minutes, expected in [(1, "matched"), (2, "matched"), (3, "different")]:
+        scores = Performance({})
+        plan = forecast()
+        plan = replace(
+            plan, steps=(replace(plan.steps[0], fan_tail_minutes=1), *plan.steps[1:])
+        )
+        for i in range(31):
+            snap = reading(i, "fan" if i < minutes else "idle")
+            scores.observe(snap, True)
+            if i == 0:
+                scores.issue(snap, plan)
+        assert scores.summary()[0][expected] == 1

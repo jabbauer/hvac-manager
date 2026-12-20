@@ -1,0 +1,236 @@
+"""Bounded, prospective Shadow scoring. Never used for training or control."""
+
+from collections import Counter, deque
+from dataclasses import dataclass
+from datetime import timedelta
+from math import isfinite
+
+from .const import CHICAGO
+
+HORIZONS = (30, 60, 180)
+QUARTER = 900
+MAX_GAP = 120
+TARGET_DELAY = 60
+MATCH_SECONDS = 60
+KEEP_DAYS = 30
+
+
+def reading(snap):
+    """Return an equipment state, keeping unknown stages explicit."""
+    action = snap.thermostat.action
+    if action == "heating":
+        stage = snap.thermostat.heating_stage
+        if (
+            stage in (1, 2)
+            and snap.quality.get("Heating stage") == f"Ecobee stage {stage}"
+        ):
+            return f"heat{stage}"
+        return "unverified"
+    if action in ("cooling", "fan", "off", "idle"):
+        return action
+    return "missing"
+
+
+def segments(step):
+    """Split only the modeled blower tail. Each boundary is an exclusive end."""
+    start, end = step.start.timestamp(), step.end.timestamp()
+    tail = min(end, start + step.fan_tail_minutes * 60)
+    if tail > start:
+        yield tail, "fan"
+    if end > tail:
+        action = step.action
+        if action == "heating":
+            action = (
+                f"heat{step.heating_stage}"
+                if step.heating_stage in (1, 2)
+                else "unverified"
+            )
+        yield end, action or "missing"
+
+
+@dataclass
+class Window:
+    day: str
+    horizon: int
+    initial: float
+    predicted: float
+    due: float
+    path: deque
+    mismatch: float = 0
+    unknown: bool = False
+    gap: bool = False
+
+    def advance(self, start, stop, action):
+        stop = min(stop, self.due)
+        while start < stop and self.path:
+            end, expected = self.path[0]
+            duration = min(end, stop) - start
+            if "missing" in (action, expected):
+                self.gap = True
+            elif "unverified" in (action, expected):
+                self.unknown = True
+            elif expected != action:
+                self.mismatch += duration
+            if end <= stop:
+                self.path.popleft()
+            start = end
+
+    def outcome(self, now, actual):
+        if (
+            self.gap
+            or now - self.due > TARGET_DELAY
+            or actual is None
+            or not isfinite(actual)
+        ):
+            return "gap"
+        if self.mismatch > MATCH_SECONDS:
+            return "different"
+        if self.unknown:
+            return "unverified"
+        return "matched"
+
+
+class Performance:
+    """One frozen origin per UTC quarter. Only daily aggregates survive restarts."""
+
+    def __init__(self, history):
+        self.history = history
+        self.pending = []
+        self.previous = None
+        self.day = None
+        self.last_slot = history.get("score_slot", -1)
+        for rows in history.get("score_days", {}).values():
+            for row in rows.values():
+                # In-flight intervals cannot be reconstructed across downtime.
+                if count := row.pop("pending", 0):
+                    row["gap"] = row.get("gap", 0) + count
+
+    def bucket(self, window):
+        days = self.history.setdefault("score_days", {})
+        return days.setdefault(window.day, {}).setdefault(str(window.horizon), {})
+
+    def issue(self, snap, plan):
+        """Freeze only the accepted plan, excluding late or superseded results."""
+        if self.previous is None or not plan.steps or snap.indoor is None:
+            return
+        origin = snap.now.timestamp()
+        slot = int(origin // QUARTER)
+        if (
+            slot <= self.last_slot
+            or plan.revision != snap.revision
+            or plan.created != snap.now
+            or self.previous[0] != origin
+            or plan.valid_until <= snap.now
+            or not isfinite(snap.indoor)
+        ):
+            return
+        path = []
+        end = origin
+        available = {}
+        for step in plan.steps:
+            if step.start.timestamp() != end or step.end <= step.start:
+                break
+            end = step.end.timestamp()
+            path.extend(segments(step))
+            minutes = (end - origin) / 60
+            if step.temperature is not None and isfinite(step.temperature):
+                for horizon in HORIZONS:
+                    delta = abs(minutes - horizon)
+                    if delta <= 2.5 and (
+                        horizon not in available or delta < available[horizon][0]
+                    ):
+                        available[horizon] = (
+                            delta,
+                            Window(
+                                self.day,
+                                horizon,
+                                snap.indoor,
+                                step.temperature,
+                                end,
+                                deque(path),
+                            ),
+                        )
+            if minutes >= HORIZONS[-1] + 2.5:
+                break
+        if not available:
+            return
+        self.last_slot = self.history["score_slot"] = slot
+        for _, window in available.values():
+            row = self.bucket(window)
+            row["pending"] = row.get("pending", 0) + 1
+            self.pending.append(window)
+
+    def observe(self, snap, shadow):
+        now = snap.now.timestamp()
+        if self.previous and now < self.previous[0]:
+            return
+        day = snap.now.astimezone(CHICAGO).date()
+        if self.day != day.isoformat():
+            self.day = day.isoformat()
+            oldest = (day - timedelta(days=KEEP_DAYS - 1)).isoformat()
+            days = self.history.get("score_days", {})
+            for key in list(days):
+                if key < oldest:
+                    del days[key]
+        if self.previous:
+            start, action, invalid = self.previous
+            remaining = []
+            for window in self.pending:
+                if window.day not in self.history.get("score_days", {}):
+                    continue
+                window.gap |= (
+                    invalid
+                    or now - start > MAX_GAP
+                    or not shadow
+                    or any(door is not False for door in snap.doors)
+                )
+                window.advance(start, now, action)
+                if shadow and now < window.due:
+                    remaining.append(window)
+                    continue
+                row = self.bucket(window)
+                row["pending"] -= 1
+                outcome = window.outcome(now, snap.indoor)
+                row[outcome] = row.get(outcome, 0) + 1
+                if outcome == "matched":
+                    error = window.predicted - snap.indoor
+                    for metric, value in (
+                        ("absolute", abs(error)),
+                        ("signed", error),
+                        ("persistence", abs(window.initial - snap.indoor)),
+                    ):
+                        row[metric] = row.get(metric, 0) + value
+            self.pending = remaining
+        self.previous = (
+            (now, reading(snap), any(d is not False for d in snap.doors))
+            if shadow
+            else None
+        )
+
+    def summary(self):
+        results = []
+        for minutes in HORIZONS:
+            totals = Counter()
+            for rows in self.history.get("score_days", {}).values():
+                totals.update(rows.get(str(minutes), {}))
+            count = totals["matched"]
+            results.append(
+                {
+                    "minutes": minutes,
+                    **{
+                        key: totals[key]
+                        for key in (
+                            "matched",
+                            "different",
+                            "unverified",
+                            "gap",
+                            "pending",
+                        )
+                    },
+                    **{
+                        key: round(totals[key] / count, 3) if count else None
+                        for key in ("absolute", "signed", "persistence")
+                    },
+                }
+            )
+        return results

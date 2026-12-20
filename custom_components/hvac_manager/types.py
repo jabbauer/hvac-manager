@@ -126,6 +126,7 @@ class PlanStep:
     stage_range: tuple[float, float] | None = None
     action: str | None = None
     fan_tail_minutes: float = 0.0
+    heating_stage: int | None = None
 
 
 @dataclass(frozen=True)

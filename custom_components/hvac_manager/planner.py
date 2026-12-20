@@ -460,6 +460,7 @@ def simulate(
                     stage_range,
                     action,
                     tail,
+                    stage,
                 )
             )
             start = stop

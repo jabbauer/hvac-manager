@@ -59,3 +59,17 @@ test("Indoor summary flags held values while keeping a measured zero",()=>{
   assert.equal(ui.indoorReading(data,"rh").stale,true);
   assert.match(ui.indoorReading(data,"rh").report,/120 min ago.*last known, stale/);
 });
+
+test("Performance separates exclusions, zero error, no evidence and partial spend",()=>{
+  const row={minutes:30,matched:1,absolute:0,signed:0,persistence:0.5,different:2,unverified:3,gap:4,pending:5};
+  const data={performance:[row],totals:{known:{cost:1.2}}};
+  const text=ui.performancePanel(data);
+  assert.match(text,/1 of 10 matched/);
+  assert.match(text,/5 pending/);
+  assert.match(text,/0.00 °F/);
+  assert.match(text,/\$1.20 · partial/);
+  data.performance=[{...row,matched:0,absolute:null,signed:null,persistence:null}];
+  assert.match(ui.performancePanel(data),/Waiting for matched operation/);
+  delete data.performance;
+  assert.match(ui.performancePanel(data),/unavailable on this backend/);
+});

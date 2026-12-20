@@ -65,6 +65,7 @@ from .nicor import (
     seed_components,
     select_rates,
 )
+from .performance import Performance
 from .planner import plan as build_plan
 from .presence import Presence, ReturnPolicy
 from .providers import provider_status, supports
@@ -200,6 +201,7 @@ class Manager:
         self.learning_saved_version = self.learning.version
         self.metrics = Metrics(self.records.history)
         self.dashboard = Dashboard(self.hass, self.settings)
+        self.performance = Performance(self.records.history)
         self.experiments = ShadowEvidence(
             self.records.history,
             (
@@ -816,6 +818,10 @@ class Manager:
                 if snapshot.revision == self.snapshot.revision:
                     self.plan = result
                     self.metrics.archive(snapshot.now, snapshot.forecasts, result)
+                    if self.control.mode == "shadow" and (
+                        scores := getattr(self, "performance", None)
+                    ):
+                        scores.issue(snapshot, result)
                     self.queue_evaluation()
                     self.publish()
         finally:
@@ -1509,6 +1515,8 @@ class Manager:
             capture_shadow=self.control.mode == "shadow",
             outdoor_fresh=outdoor_fresh,
         )
+        if scores := getattr(self, "performance", None):
+            scores.observe(self.snapshot, self.control.mode == "shadow")
         if dashboard := getattr(self, "dashboard", None):
             if coverage:
                 for stamp in coverage["missing"]:
