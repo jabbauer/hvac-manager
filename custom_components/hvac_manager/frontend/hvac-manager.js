@@ -847,16 +847,66 @@ class HVACManagerView extends HTMLElement {
     extra.ontoggle = () => {
       if (extra.open && this.data) this.renderCharts(chartData(this.data));
     };
+    this.addEventListener("touchmove",()=>this.startSwipe(),{passive:true});
     this.shadowRoot.addEventListener("submit", (event) => this.submit(event));
     this.shadowRoot.addEventListener("click", (event) => this.click(event));
   }
+
+
+  // Keep passive listeners through touch momentum, including parent HA shadow
+  // roots. Never write to the scroll offset or cancel the user's gesture.
+  startSwipe() {
+    if (!this.swipeListeners) {
+      this.swipeListeners = new AbortController();
+      const options = {passive:true, signal:this.swipeListeners.signal};
+      const extend = () => this.extendSwipe();
+      for (let node=this; node; node=node.parentNode ?? node.host) {
+        node.addEventListener("scroll",extend,options);
+      }
+      this.addEventListener("touchend",extend,options);
+      this.addEventListener("touchcancel",extend,options);
+    }
+    this.extendSwipe();
+  }
+
+  extendSwipe() {
+    clearTimeout(this.swipeTimer);
+    this.swipeTimer = setTimeout(()=>this.endSwipe(),350);
+  }
+
+  endSwipe() {
+    clearTimeout(this.swipeTimer);
+    this.swipeListeners?.abort();
+    this.swipeListeners = null;
+    const pending = this.pendingView;
+    this.pendingView = false;
+    if (!this.isConnected || !this.data) return;
+    if (pending) this.render();
+    else if (this.chartPending && this.shadowRoot.querySelector("#charts").getBoundingClientRect().bottom>0) {
+      this.chartPending = false;
+      dayPanel(this,this.shadowRoot.querySelector("#charts"));
+    }
+  }
+
+  receiveSnapshot(data) {
+    const previous = this.data;
+    this.data = data;
+    const urgent = data.mode!=="shadow" || previous?.mode!==data.mode ||
+      data.fault!==previous?.fault || data.manual_off!==previous?.manual_off ||
+      data.owned_pause!==previous?.owned_pause || data.pending ||
+      data.plan?.violations?.[2]>0 || data.peaks.some(p=>!p.released &&
+        ms(p.protect_from)<=ms(data.actual.now) && ms(data.actual.now)<ms(p.end));
+    this.pendingView = !!this.swipeListeners && !urgent;
+    if (!this.pendingView) this.render();
+  }
+
 
   connectedCallback() {
     const charts = this.shadowRoot.querySelector("#charts");
     // The companion app scrolls inside a nested view. Rebuilding charts above
     // that view can shift the expanded sections under the user's finger.
     this.chartObserver = new IntersectionObserver(entries => {
-      if (!this.isConnected || !entries.at(-1).isIntersecting || !this.chartPending) return;
+      if (this.swipeListeners || !this.isConnected || !entries.at(-1).isIntersecting || !this.chartPending) return;
       this.chartPending = false;
       if (this.data) dayPanel(this, charts);
     });
@@ -865,6 +915,7 @@ class HVACManagerView extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this.endSwipe();
     this.generation = (this.generation || 0) + 1;
     this.unsubscribe?.();
     this.unsubscribe = null;
@@ -924,8 +975,7 @@ class HVACManagerView extends HTMLElement {
           this.shadowRoot.querySelector("#actions").replaceChildren();
           return;
         }
-        this.data = data;
-        this.render();
+        this.receiveSnapshot(data);
         if (this.ha.user?.is_admin && (!this.returnUpdateAt || Date.now() - this.returnUpdateAt >= 60000)) {
           this.requestReturnLearning("status");
         }
@@ -1034,6 +1084,7 @@ class HVACManagerView extends HTMLElement {
   }
 
   clearCharts() {
+    this.pendingView = false;
     this.chartPending = false;
     this.shadowRoot.querySelector("#charts")?.replaceChildren();
     this.dayResize?.disconnect();

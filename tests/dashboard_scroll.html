@@ -95,6 +95,25 @@
   await frame();
   if (!panel.querySelector(".strip").textContent.includes("71.3") || view.chartPending)
     throw Error("Chart did not resume with the latest reading");
+  const wait=ms=>new Promise(r=>setTimeout(r,ms));
+  const next=indoor=>({...view.data,actual:{...view.data.actual,indoor}});
+  view.dispatchEvent(new Event("touchmove"));
+  view.receiveSnapshot(next(72.1));
+  view.dispatchEvent(new Event("touchend"));
+  await wait(210);
+  viewport.dispatchEvent(new Event("scroll"));
+  view.receiveSnapshot(next(72.2));
+  await wait(210);
+  if (!view.pendingView || find("#data").textContent.includes("72.2"))
+    throw Error("Routine redraw interrupted momentum");
+  await wait(240);
+  if (view.pendingView || !find("#data").textContent.includes("72.2"))
+    throw Error("Latest value missing after scroll");
+  view.dispatchEvent(new Event("touchmove"));
+  view.receiveSnapshot({...next(72.3),fault:"Test alert"});
+  if (!find("#alerts").textContent.includes("Test alert")) throw Error("Delayed fault");
+  view.remove();
+  if (view.swipeListeners || view.pendingView) throw Error("Leaked listeners");
   document.querySelector("#result").textContent="PASS";
 })().catch(error=>{document.querySelector("#result").textContent=error.message;});
 </script>
