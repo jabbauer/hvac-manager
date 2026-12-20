@@ -2,15 +2,19 @@
 
 HVAC Manager is a Home Assistant custom integration for one thermostat. It supports HomeKit control, paired ecobee equipment reporting, a selected WeatherFlow forecast, PJM Sensor peak decisions, combined electricity rates and Nicor Rate 1 marginal gas costs. New installations start in **Shadow**, which observes and plans without issuing thermostat commands.
 
-## Day-ahead coverage (Stage 4 preview)
+## What to connect
 
-For the default ComEd pair, the manager requires a dated PJM supply row and a matching combined quote. Supply is in dollars per MWh. The local combined template uses cents per kWh. Its existing delivery adders are 4.401 from 06:00, 11.654 from 13:00, 4.117 from 19:00 and 3.291 from 21:00 until 06:00 Chicago time. Validation reproduces the four-decimal supply and three-decimal template rounding. Changes to this tariff need a matching validator update. No replacement retail price is generated. Legacy configurations without the dated source keep the previous decoding path.
+Start in **Shadow**. Setup requires a HomeKit thermostat and a primary indoor temperature sensor. Those two inputs let you inspect current conditions. A complete forecast, cost comparison or peak response needs additional evidence. Leave unavailable optional fields blank, including prefilled examples that do not exist in your installation.
 
-Chicago 11 PM begins the next Eastern day. With all earlier prices verified, the sole missing final hour is pending before 1 PM, delayed until 2 PM and overdue thereafter. These are local warning thresholds. [PJM Manual 11, section 2.3.1](https://www.pjm.com/-/media/DotCom/documents/manuals/m11.ashx) describes market timing. It does not guarantee availability in [Data Miner](https://dataminer2.pjm.com/feed/da_hrl_lmps/definition).
+| What you want | What to connect |
+| --- | --- |
+| See measured temperature and equipment action | Select the local HomeKit Device climate entity as **Thermostat** and its room sensor in °F or °C as **Primary indoor temperature**. |
+| Plan against outdoor conditions | Select one WeatherFlow weather entity that supports hourly forecasts. Forecast gaps can pause planning until that source recovers. |
+| Compare hourly costs and anticipate peaks | Set up [PJM Sensor and electricity prices](#pjm-sensor-and-electricity-prices). Supply, retail prices and peak declarations have different roles. |
+| Estimate furnace runtime and fuel costs | Pair the ecobee climate entity for stage evidence, enter verified equipment ratings and review the Nicor rate components. |
+| Simulate a return from away | Configure presence and scheduled recovery. Learning individual arrival times requires a separate opt-in. |
 
-An incomplete curve with no successful retrieval for more than 12 minutes, a current or interior gap, malformed input or an offline provider can raise a repair earlier. Allow up to six minutes for midnight synchronization or a combined template update. Unverified quotes are excluded immediately. Check both selected entities and their delivery dates in Repairs. The issue clears on recovery. A historical estimate can still appear as an estimate. Zero and negative prices remain valid. Each repeated fall hour requires its own dated combined value.
-
-The optional WebSocket request field `price_coverage: true` on `hvac_manager/get_snapshot` adds a versioned object only for authorized readers of the selected sources. Existing clients retain their payload. Deploy the backend before the Electric Rates card. Revert the card first if needed. There are no new PJM requests or sensors.
+The supported deployment uses Chicago civil time, ComEd electricity and Nicor gas. Sources are selected explicitly. An unavailable source does not trigger a switch to another integration.
 
 ## Install
 
@@ -21,6 +25,63 @@ Requires Home Assistant Core 2026.2.0 or later.
 3. Open **HVAC Manager** in the sidebar to review entity selection, freshness, actual thermostat operation and Shadow estimates. The optional dashboard card type is `custom:hvac-manager-card`.
 
 The integration owns its config entry, storage, six sensors, mode selector, panel and frontend resource registration. Entry removal deletes the entry's owned storage and unregisters its panel and frontend resource. A Home Assistant restart clears the static file registration. Existing source entities and other integrations remain available.
+
+## PJM Sensor and electricity prices
+
+[PJM Sensor](https://github.com/jabbauer/PJM_Sensor) is a separate Home Assistant integration. HVAC Manager reads its existing entities. It does not install PJM Sensor, manage its API key or require its dashboard. Without PJM Sensor you can still observe the thermostat, but you lose its regional peak signals and the default ComEd supply validation.
+
+1. Add `https://github.com/jabbauer/PJM_Sensor` as an **Integration** custom repository in HACS. Install a release compatible with your Home Assistant version and follow its restart instructions.
+2. In **Settings → Devices & services → Add integration → PJM Sensor**, choose the ComEd zone and enable the two coincident peak predictions and the ComEd day-ahead hourly LMP. If PJM Sensor is already installed, review its selections under **Configure**. Keep any PJM subscription key there.
+3. In **HVAC Manager → Configure → Inputs**, match the roles below. Entity IDs are examples. Check the source integration, region and units in Home Assistant, especially after renaming an entity or changing zones.
+
+| HVAC Manager field | Example entity | Source and purpose |
+| --- | --- | --- |
+| PJM peak sensor | `sensor.coincident_peak_prediction_pjm_rto` | PJM Sensor. Regional RTO prediction and active peak decision. |
+| ComEd peak sensor | `sensor.coincident_peak_prediction_comed` | PJM Sensor. Separate ComEd prediction and active peak decision. Select a distinct entity for each region. |
+| Raw day-ahead coverage sensor | `sensor.comed_day_ahead_hourly_lmp` | PJM Sensor. Dated ComEd supply in **$/MWh**. The default selection expects ComEd node `33092371`, hourly rows and a retrieval timestamp. |
+| Combined day-ahead electricity price | `sensor.ac_da_all_in_today` | Local retail template. Hourly supply plus applicable delivery charges in **¢/kWh**. Used for planning. |
+| Combined running-hour electricity price | `sensor.net_hourly_average` | Local retail sensor. Current billing-hour average including delivery in **¢/kWh**. Used for current cost estimates. |
+| Optional ComEd five-minute sensor | `sensor.comed_five_minute_price` | A compatible five-minute source with timestamped `prices` rows. Helps establish how many intervals have been published. Leave blank if unavailable. |
+
+**You supply the two combined retail sensors.** Installing PJM Sensor alone does not create them. For example, $50/MWh equals 5¢/kWh for supply alone. Add the applicable delivery charge once. The default entity pair checks the specific delivery schedule [below](#day-ahead-coverage). Verify that it matches your tariff before using the estimates. A raw LMP in either combined field would have the wrong units and omit delivery.
+
+**Verify in Shadow.** Open the HVAC Manager panel and check that the two peak sources are recognized separately. Check today's day-ahead dots against the combined quote for the same Chicago hour. Inspect **Settings → System → Repairs** for missing or mismatched intervals. If dots are missing, check the raw sensor's `lmp_day`, `hourly_prices` and `as_of`, then the combined sensor's delivery date and hourly values. A missing quote is never a zero price. A fresh running average can still have an unknown five-minute sample count.
+
+### Day-ahead coverage
+
+For the default ComEd pair, the manager requires a dated PJM supply row and a matching combined quote. Supply is in dollars per MWh. The local combined template uses cents per kWh. Its existing delivery adders are 4.401 from 06:00, 11.654 from 13:00, 4.117 from 19:00 and 3.291 from 21:00 until 06:00 Chicago time. Validation reproduces the four-decimal supply and three-decimal template rounding. Changes to this tariff need a matching validator update. No replacement retail price is generated. Legacy configurations without the dated source keep the previous decoding path.
+
+Chicago 11 PM begins the next Eastern day. With all earlier prices verified, the sole missing final hour is pending before 1 PM, delayed until 2 PM and overdue thereafter. These are local warning thresholds. [PJM Manual 11, section 2.3.1](https://www.pjm.com/-/media/DotCom/documents/manuals/m11.ashx) describes market timing. It does not guarantee availability in [Data Miner](https://dataminer2.pjm.com/feed/da_hrl_lmps/definition).
+
+An incomplete curve with no successful retrieval for more than 12 minutes, a current or interior gap, malformed input or an offline provider can raise a repair earlier. Allow up to six minutes for midnight synchronization or a combined template update. Unverified quotes are excluded immediately. Check both selected entities and their delivery dates in Repairs. The issue clears on recovery. A historical estimate can still appear as an estimate. Zero and negative prices remain valid. Each repeated fall hour requires its own dated combined value.
+
+For companion dashboard developers, the optional WebSocket request field `price_coverage: true` on `hvac_manager/get_snapshot` adds a versioned object only for authorized readers of the selected sources. Existing clients retain their payload. Deploy the backend before the Electric Rates card. Revert the card first if needed. There are no new PJM requests or sensors.
+
+### Optional PJM polling coordination
+
+HVAC Manager recognizes version 1 of the local PJM day-ahead polling contract. Compatibility polling remains the default. A matching healthy Chicago curve missing only the future 11 PM slot may wait up to 30 minutes between probes before 11 AM. The deadline is independently capped at 11 AM plus seven minutes of grace. Missing or mismatched metadata keeps the existing twelve-minute rule. Failed probes cannot extend freshness. No prices or equipment commands are generated by the scheduling contract.
+
+If your PJM Sensor version offers optimized polling, install the compatible HVAC Manager build first. Switch PJM back to compatibility polling before rolling HVAC Manager back. For release validation, observe seven complete delivery days before relying on optimized polling.
+
+## Optional configuration
+
+Open **Settings → Devices & services → HVAC Manager → Configure**. Each option can be reviewed independently. Keep Shadow active while checking that the inputs describe the same home and equipment.
+
+| Menu | When to use it | What to verify |
+| --- | --- | --- |
+| **Inputs** | Add indoor humidity, WeatherFlow, up to two door contacts or the paired ecobee stage source. | Use percent for humidity. Verify door open and closed states. The ecobee cloud entity reports stages while HomeKit remains the control endpoint. |
+| **Equipment** | Estimate consumption and simulate equipment timing. | Use furnace gas **input** in BTU/h and total electrical draw in kW for each stage. Leave unknown ratings blank. Verify staging, cycle limits and blower run-on on the thermostat. |
+| **Dated Nicor override** | Complete gas estimates or correct a dated component. | Enter the effective date, municipal and state tax rates, and utility fund fraction as separate entries. Use zero only when the component genuinely does not apply. |
+| **Household presence** | Detect who is home and protect guests during a simulated vacancy. | Select residents and exclude devices left at home. Guarded mode combines phone and indoor evidence. It works with return learning off. |
+| **Scheduled recovery (Shadow)** | Compare occupied and away targets against explicit return deadlines. | Enter local return times for applicable days. A blank day supplies no scheduled deadline. |
+| **Return learning (Shadow)** | Learn arrival patterns locally for selected residents. | **Off** is the default. **Observe** records arrivals. **Suggest** enables review of proposed deadlines. Selecting a resident for presence alone does not enroll them. |
+| **Policy and commissioning** | Review comfort limits, price thresholds, hold duration and verification flags. | Confirm ownership and peak behavior separately. Leave verification flags clear until the corresponding checks are complete. |
+
+For a Lovelace dashboard, add a manual card. The bundled charts work without Grid Watch or Plotly.
+
+```yaml
+type: custom:hvac-manager-card
+```
 
 ## Daily timeline
 
@@ -56,7 +117,7 @@ Observe one ordinary day in shadow and inspect the dashboard's input quality, pl
 
 In **Configure → Inputs**, the optional **Ecobee heating stage source** reads the ecobee climate entity's `equipment_running` attribute for observed furnace runtime. Keep the thermostat control entity selected separately. When the two entities disagree or the equipment report is stale, the affected heating time is recorded as stage unknown. The planner still uses the configured staging rules for future cycles.
 
-In **Configure → Ecobee equipment inputs**, select **Temperature OR runtime** only if both triggers are active on the thermostat. For example, with 4 °F and 120 minutes, a projected call enters Stage 2 as soon as either the heating setpoint exceeds room temperature by at least 4 °F or Stage 1 reaches 120 continuous minutes. With reverse staging off it stays there until the call ends. Existing installations keep their selection. This setting does not reprogram ecobee.
+In **Configure → Equipment**, use the ecobee form to select **Temperature OR runtime** only if both triggers are active on the thermostat. For example, with 4 °F and 120 minutes, a projected call enters Stage 2 as soon as either the heating setpoint exceeds room temperature by at least 4 °F or Stage 1 reaches 120 continuous minutes. With reverse staging off it stays there until the call ends. Existing installations keep their selection. This setting does not reprogram ecobee.
 
 If the combined forecast lacks a fitted large-call response, it estimates that response from the small-call coefficient times the ratio of Stage 2 to Stage 1 gas input, assuming equal efficiency. The forecast labels this estimate. It never counts as observed runtime or training data.
 
@@ -80,7 +141,7 @@ During mandatory June–September curtailment, temperature protection is suspend
 
 Nicor documents are read to the end of the response within the 15-second request timeout and 4 MiB limit. A failed component keeps its prior rate and repair issue. The 0.1.2 upgrade retries a cache with failed downloads once immediately and then returns to the daily schedule.
 
-For a new installation, use **Configure → Tariff** to enter the applicable municipal tax, utility fund fraction, and state tax. Enter zero for a component that does not apply. Gas-cost estimates need all three values as well as the downloaded riders. An existing installation keeps its cached rates and tariff overrides. Review the municipal rate when the local tariff changes.
+For a new installation, use **Configure → Dated Nicor override** to enter the applicable municipal tax, utility fund fraction, and state tax. Enter zero for a component that does not apply. Gas-cost estimates need all three values as well as the downloaded riders. An existing installation keeps its cached rates and tariff overrides. Review the municipal rate when the local tariff changes.
 
 - **PJM Sensor 2.3.1 and 2.4.0b1.** Both peak entities publish HA state reports on a five-minute poll and at dispatch boundaries. The source checks for a recent load update before asserting its active flag and can retain older attributes after an error. It exposes no last-success timestamp. HVAC Manager labels HA report freshness separately, expires it after 30 minutes, and requires an active decision attributable to the current billing hour inside the source's activation budget. The provider's predicted and locked times are occurrence times or hour starts. Other providers can use the hour-ending settings. Valid pre-activation forecasts can establish protection while budget remains. Malformed or exhausted activation budgets suspend new active and predicted commitments. Previously latched billing hours stay protected through their recorded end, subject to an explicit release.
 - **WeatherFlow.** Select one WeatherFlow entity with hourly forecast support. An explicit issue timestamp is valid for six hours. When absent, the hourly action must have succeeded within 60 minutes and the entity must have reported within 30 minutes. A fresh observation can bridge the current hour if the next hour is usable. Conflicting rows, gaps and failed refreshes suspend predictive planning until the same selected source recovers. A previously configured NWS entity contributes condition and precipitation metadata only. There is no weather failover, source racing or automatic switching. Any future provider alternatives would be selected by capability.
@@ -95,15 +156,15 @@ The history keeps detailed accounting for 35 Chicago dates and compact daily acc
 
 The model observation history retains up to 30 days or 9,000 records, with seven daily snapshots. The displayed verified stage summary uses 30 days. Shadow's independent call archive uses 90 days and at most 2,000 calls. The tariff and joint-residual evidence archives use 90 days. Coverage and provenance are retained separately from estimated cost.
 
-The reconstruction view uses the same 365 Chicago dates as the observed accounting. Imported source records remain available in the reconstruction Store for audit, including after their dates leave the active view. Observed coverage continues to take precedence throughout the active window.
+The reconstruction ledger uses the same 365 Chicago dates as the observed accounting. Imported source records remain available in the reconstruction Store for audit, including after their dates leave the active view. Observed coverage continues to take precedence throughout the active window.
 
-For an offline reconstruction, prepare a local copy of the history and reconstruction Stores. Run `python -m custom_components.hvac_manager.reconstruction input.json --history history.json --store reconstruction.json` from the repository root with the integration dependencies installed. Inspect the dry-run output before adding `--apply` to atomically replace the local reconstruction Store copy. Reconstructed costs are displayed separately from observed costs.
+For an offline reconstruction, prepare a local copy of the history and reconstruction Stores. Run `python -m custom_components.hvac_manager.reconstruction input.json --history history.json --store reconstruction.json` from the repository root with the integration dependencies installed. Inspect the dry-run output before adding `--apply` to atomically replace the local reconstruction Store copy. Reconstructed costs remain separate in storage and are omitted from the dashboard.
 
 The input is a JSON object with `schema: 1`, a source `namespace`, `units` of `{"runtime":"min","electricity":"kWh","gas":"therm","currency":"USD"}`, and ordered `intervals`. Each interval includes a stable `id`, offset-aware `start` and `end`, string `stage` of `"1"`, `"2"` or `"unknown"`, `evidence` of `"timestamped"` or `"estimated"`, and numeric `minutes`, `kwh`, `therms`, `electric` and `gas`. Set `uniform` only when measurement and rates support proportional allocation across a fully covered interval. An intentional revision supplies the prior interval hash in `replaces`. The output records disputed and unallocated coverage and retains a manifest for repeat checks.
 
 ## Learning resident returns in Shadow
 
-Return learning starts off. In **Configure / Return learning**, opt in individual residents already configured under Household presence. Check the excluded devices first. Observe collects each person's return independently even when someone else stays home. A fresh work-zone entry following a confirmed home stay can bridge up to 12 hours of silence. Cached startup state cannot start the exception. Household vacancy retains its configured phone age limit.
+Return learning starts off. In **Configure → Return learning (Shadow)**, opt in individual residents already configured under Household presence. Check the excluded devices first. Observe collects each person's return independently even when someone else stays home. A fresh work-zone entry following a confirmed home stay can bridge up to 12 hours of silence. Cached startup state cannot start the exception. Household vacancy retains its configured phone age limit.
 
 The estimate uses previous departures on the same Chicago weekday within 90 minutes, expanding to 180 minutes if necessary. Each date gets one vote with a 42-day half-life. The median describes typical arrival. The proposed ready-by time rounds the lower quartile down to 15 minutes, giving late readiness three times the weight of premature readiness. The existing optimizer chooses the recovery start. Sparse, inconsistent or shifting history can prevent a forecast.
 
@@ -125,13 +186,6 @@ To roll back to v0.1.5, stop Home Assistant. Replace the entire integration dire
 
 An orderly Home Assistant shutdown saves the control state, learning, model, observation history, and rates before completion. Completed fits and committed preference changes are saved promptly. The manager schedules a new plan from fresh inputs after restart. An abrupt power loss can lose observations since the last successful checkpoint, normally up to 15 minutes.
 
-The local Linux validation environment covers Core 2026.2.0 and 2026.2.3 on Python 3.13, plus Core 2026.8.2 on Python 3.14. Fetch the public v0.1.5 tag and set `HVAC_MANAGER_LEGACY_REF=v0.1.5` to include the isolated upgrade and rollback test. Run `python -m pytest`, `ruff check .`, `ruff format --check .`, `node --check custom_components/hvac_manager/frontend/hvac-manager.js`, and `node --test tests/test_shadow_frontend.cjs tests/test_return_frontend.cjs`.
+The local Linux validation environment covers Core 2026.2.0 and 2026.2.3 on Python 3.13, plus Core 2026.8.2 on Python 3.14. Fetch the public v0.1.5 tag and set `HVAC_MANAGER_LEGACY_REF=v0.1.5` to include the isolated upgrade and rollback test. Run `python -m pytest`, `ruff check .`, `ruff format --check .`, `node --check custom_components/hvac_manager/frontend/hvac-manager.js`, and `node --test tests/test_shadow_frontend.cjs tests/test_return_frontend.cjs tests/test_daily_frontend.cjs`.
 
 Read the [release notes](CHANGELOG.md) for changes and validation scope.
-
-
-### Optional PJM polling coordination
-
-The development build recognizes version 1 of the local PJM day-ahead polling contract. Compatibility polling remains the default. A matching healthy Chicago curve missing only the future 11 PM slot may wait up to 30 minutes between probes before 11 AM. The deadline is independently capped at 11 AM plus seven minutes of grace. Missing or mismatched metadata keeps the existing twelve-minute rule. Failed probes cannot extend freshness. No prices or equipment commands are generated by the scheduling contract.
-
-Install this consumer before enabling optimized PJM polling. Switch PJM back to compatibility before rolling this integration back. Validate seven complete delivery days before release.
