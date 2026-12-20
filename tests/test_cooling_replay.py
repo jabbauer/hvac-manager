@@ -36,6 +36,7 @@ EQUIPMENT = {
     "off_minutes": 5,
     "action_minutes": 20,
     "ac_kw": 3.2,
+    "run_on_minutes": 8,
 }
 SLOTS = tuple(
     ForecastSlot(
@@ -45,6 +46,7 @@ SLOTS = tuple(
         35,
         price=0.60 if 4 <= i < 6 else 0.05,
         weather_issue=NOW,
+        weather_retrieved=NOW,
     )
     for i in range(12)
 )
@@ -347,3 +349,24 @@ def test_rebound_reverses_apparent_event_saving(monkeypatch):
     assert short.cost > baseline.cost
     assert (15, 1) in [row[:2] for row in result.rejected]
     assert all(p.steps[-1].end == END + 6 * HOUR for p in simulated)
+
+
+def test_missing_observation_times_and_unknown_dissipation_are_not_evidence():
+    no_receipt = replace(SLOTS[2], weather_retrieved=None)
+    assert (
+        run(replace(SNAP, forecasts=(*SLOTS[:2], no_receipt, *SLOTS[3:]))).status
+        == "incomplete_as_of_inputs"
+    )
+    protected = replace(
+        SNAP, peaks=(Peak("p", START, END, START - 10 * MINUTE, ("pjm",), NOW),)
+    )
+    settings = dict(EQUIPMENT)
+    del settings["run_on_minutes"]
+    assert run(protected, settings=settings).status == "unknown_run_on"
+    assert (
+        run(
+            protected,
+            settings=dict(EQUIPMENT, ecobee_thresholds={"cool_dissipation_time": None}),
+        ).status
+        == "unknown_run_on"
+    )

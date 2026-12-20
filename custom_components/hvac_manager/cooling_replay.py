@@ -42,9 +42,7 @@ def timing_ok(steps, snap, settings):
     native = settings.get("ecobee_thresholds") or {}
     on = native.get("compressor_min_on_time", settings["cycle_minutes"])
     off = native.get("compressor_min_cycle_off_time", settings["off_minutes"] * 60) / 60
-    tail = max(
-        settings.get("run_on_minutes", 8), native.get("cool_dissipation_time", 0) / 60
-    )
+    tail = max(settings["run_on_minutes"], native.get("cool_dissipation_time", 0) / 60)
     running = snap.thermostat.action == "cooling"
     since = snap.now - settings["action_minutes"] * MINUTE
     cursor = snap.now
@@ -185,10 +183,12 @@ def replay(
         )
     ) or not isfinite(settings["action_minutes"]):
         return Replay("invalid_timer_or_power")
-    if snap.peaks and (
-        settings.get("run_on_minutes", 8) is None
-        or not isfinite(settings.get("run_on_minutes", 8))
-        or settings.get("run_on_minutes", 8) < 0
+    if snap.peaks and not all(
+        type(n) in (int, float) and isfinite(n) and n >= 0
+        for n in (
+            settings.get("run_on_minutes"),
+            native.get("cool_dissipation_time", 0),
+        )
     ):
         return Replay("unknown_run_on")
     settings = dict(settings)
@@ -207,22 +207,16 @@ def replay(
         if (
             not weather_slot_usable(slot, snap.now)
             or slot.weather_issue is None
+            or slot.weather_retrieved is None
             or slot.end != stamp + HOUR
             or not isfinite(slot.temperature)
             or slot.humidity is None
             or not 0 <= slot.humidity <= 100
             or slot.price is None
             or not isfinite(slot.price)
-            or slot.weather_issue > snap.now
-            or (
-                slot.weather_retrieved is not None
-                and slot.weather_retrieved < slot.weather_issue
-            )
+            or not slot.weather_issue <= slot.weather_retrieved <= snap.now
             or not price_as_of.get(stamp)
             or price_as_of[stamp] > snap.now
-            or (
-                slot.weather_retrieved is not None and slot.weather_retrieved > snap.now
-            )
         ):
             return Replay("incomplete_as_of_inputs")
         peak_rate = max(peak_rate, abs(slot.price))
