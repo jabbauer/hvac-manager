@@ -143,8 +143,9 @@
       },
       "presence_devices": {
         "title": "Device exclusions for {person}",
-        "description": "Exclude any devices whose presence should be ignored by HVAC Manager.",
+        "description": "Choose a primary phone to use its reports for return learning. Other linked devices can still signal home unless excluded. Leave blank to use all included trackers.",
         "data": {
+          "primary": "Primary tracker for departures and return learning (optional)",
           "excluded": "Devices to ignore"
         }
       },
@@ -204,6 +205,7 @@
       "invalid_bounds": "Check the temperature limits, heat/cool separation and price thresholds.",
       "invalid_rate": "Enter a valid decimal rate and effective date.",
       "presence_people": "Select at least one person for phone presence.",
+      "invalid_primary": "Choose a linked tracker that is not excluded.",
       "presence_sensors": "Select at least one occupancy sensor.",
       "invalid_recovery_targets": "Choose bounded heating and cooling setbacks in the correct direction.",
       "presence_required": "Select household presence inputs before enabling scheduled recovery.",

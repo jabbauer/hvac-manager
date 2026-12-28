@@ -530,6 +530,7 @@ async def test_learning_options_and_api_maintain_control_isolation(
     assert (await request("reset"))["residents"] == []
     assert all(not calls for calls in commands.values())
 
+
 @pytest.mark.parametrize("scope,other_hours", [([RESIDENT], 12), ([], 13)])
 async def test_work_hours_resident_scope(hass, scope, other_hours):
     await set_home_fixture(hass)
@@ -543,3 +544,25 @@ async def test_work_hours_resident_scope(hass, scope, other_hours):
             assert observer.work_limit == hours * 60 * MINUTE
     finally:
         learning.close(BASE)
+
+
+async def test_primary_does_not_lose_departure_to_unknown_watch(hass):
+    await set_home_fixture(hass)
+    await set_report(hass, -1, TABLET, "unknown")
+    cfg = {**PRESENCE, "exclusions": {}, "primary_trackers": {RESIDENT: PHONE}}
+    learning = ReturnLearning(hass, "primary_test", LEARNING, cfg)
+    await learning.start(BASE)
+    try:
+        learning.refresh(BASE)
+        await set_report(hass, 0, PHONE, "home", latitude=1.25)
+        learning.refresh(BASE + 5 * MINUTE)
+        await set_report(hass, 10, PHONE, "not_home")
+        learning.refresh(BASE + 26 * MINUTE)
+        assert learning.sources[RESIDENT] == (PHONE,)
+        key = learning.resident_keys[RESIDENT]
+        assert learning.observers[key].evidence.reason == "fresh_away"
+        await set_report(hass, 45, PHONE, "home")
+        learning.refresh(BASE + 51 * MINUTE)
+        assert learning.history.episodes[key][0].arrival == BASE + 45 * MINUTE
+    finally:
+        learning.close(BASE + 52 * MINUTE)

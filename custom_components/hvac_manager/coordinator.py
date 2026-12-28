@@ -31,7 +31,7 @@ from .comparison import required_horizon
 from .const import CHICAGO, DEFAULTS, DOMAIN, EQUIPMENT, POLICY, SIGNAL_SNAPSHOT
 from .cooling_risk import advisory
 from .cooling_shadow import CoolingShadow
-from .coverage import polling_evidence, validate
+from .coverage import polling_evidence, publication_policy, validate
 from .dashboard import Dashboard
 from .ecobee import ecobee_entity, equipment_settings, imported_thresholds, peak_run_on
 from .inputs import (
@@ -1412,7 +1412,16 @@ class Manager:
         running = (
             dollars(rt_st.state) if snapshot.quality["running"] == "fresh" else None
         )
-        if running is not None and rt_st.last_reported < hour(snapshot.now):
+        if snapshot.quality["running"] == "fresh" and running is None:
+            snapshot.quality["running"] = "invalid"
+        if (
+            rt_st
+            and snapshot.quality["running"] in ("fresh", "stale")
+            and (
+                reported(rt_st, ("interval_updated_at", "last_success")) or snapshot.now
+            )
+            < hour(snapshot.now)
+        ):
             running = None
             snapshot.quality["running"] = "previous billing hour"
         forecasts = self.prices.update(
@@ -1424,6 +1433,16 @@ class Manager:
             )
         if not da:
             snapshot.quality["day_ahead"] = "no usable dated combined curve"
+        forecasts = publication_policy(
+            snapshot.now,
+            forecasts,
+            snapshot.quality,
+            coverage,
+            configured=bool(self.settings.get("running")),
+            live=running is not None,
+            seen=self.prices.realtime is not None,
+        )
+        self.prices.expected = forecasts[0].price
         tier = self.tier.update(
             snapshot.now, forecasts[0].price, running is not None, pub, self.settings
         )

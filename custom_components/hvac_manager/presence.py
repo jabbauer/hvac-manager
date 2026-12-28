@@ -20,11 +20,24 @@ def linked_trackers(person):
     return tuple(person.attributes.get("device_trackers", ())) if person else ()
 
 
-def phone_presence(states, person_id, exclusions, now, max_age):
+def phone_presence(states, person_id, exclusions, now, max_age, primary=None):
     person = states.get(person_id)
     if not person or person.state in UNAVAILABLE:
         return None
     links = linked_trackers(person)
+    if primary:
+        # A secondary device can veto vacancy but never establish departure.
+        if any(
+            getattr(states.get(link), "state", None) == "home"
+            for link in links
+            if link not in exclusions
+        ):
+            return True
+        if primary not in links or primary in exclusions:
+            return None
+        return (
+            False if freshness(now, states.get(primary), max_age) == "fresh" else None
+        )
     if not links and not exclusions:
         if person.state == "home":
             return True
@@ -56,6 +69,7 @@ class Presence:
         config = config or {}
         self.mode = config.get("mode", "disabled")
         self.people = tuple(config.get("people", ()))
+        self.primary = config.get("primary_trackers", {})
         self.exclusions = config.get("exclusions", {})
         self.occupancy = tuple(config.get("occupancy", ()))
         self.motion = tuple(config.get("motion", ()))
@@ -101,7 +115,12 @@ class Presence:
         people = (
             {
                 p: phone_presence(
-                    states, p, self.exclusions.get(p, ()), now, self.max_age
+                    states,
+                    p,
+                    self.exclusions.get(p, ()),
+                    now,
+                    self.max_age,
+                    self.primary.get(p),
                 )
                 for p in self.people
             }
@@ -146,8 +165,10 @@ class Presence:
             not clear
             and sensors
             and all(
-                freshness(now, sensor, self.max_age) == "fresh"
-                and sensor.state == "off"
+                # Available binary sensors report state transitions. The phone
+                # age budget is unrelated to how long a room has been clear.
+                getattr(sensor, "state", None) == "off"
+                and not getattr(sensor, "attributes", {}).get("restored")
                 for sensor in sensors
             )
         ):
@@ -161,7 +182,11 @@ class Presence:
             reason = (
                 "Guest override unavailable"
                 if guest_missing
-                else "Insufficient fresh vacancy evidence"
+                else "Indoor evidence incomplete or unavailable"
+                if sensors and not clear and (phones_clear or not people)
+                else "Phone reports inconclusive and indoor evidence incomplete"
+                if sensors
+                else "Waiting for fresh away reports from all residents"
             )
             if self.mode == "guarded":
                 # A new continuous grace period is required after an interruption.

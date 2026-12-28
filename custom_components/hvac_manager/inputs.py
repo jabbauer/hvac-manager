@@ -87,10 +87,28 @@ def ecobee_stage(now, state, heating):
     return stage, f"Ecobee stage {stage}" if stage else ECOBEE_REPORTING
 
 
-PJM_BUDGET_VERSIONS = ("2.3.1", "2.4.0b1")
+PJM_STABLE_24 = ("2.4.0", "2.4.1")
+PJM_BUDGET_VERSIONS = ("2.3.1", "2.4.0b1", *PJM_STABLE_24)
 
 
 def is_pjm_v231(data):
+    if data.get("integration_version") in PJM_STABLE_24:
+        # Stable 2.4 publishes typed flags, a daily budget and aware local times.
+        if any(
+            type(data.get(k)) is not bool for k in ("peak_hour_active", "high_risk_day")
+        ):
+            return False
+        for field in ("curtailment_minutes_used", "max_daily_curtailment_minutes"):
+            if type(data.get(field)) not in (float, int) or number(data[field]) is None:
+                return False
+        for key in (
+            "actual_activation_time",
+            "predicted_peak_time",
+            "locked_peak_time",
+            "active_interval_start",
+        ):
+            if data.get(key) is not None and timestamp(data[key]) is None:
+                return False
     return data.get("integration_version") in PJM_BUDGET_VERSIONS and all(
         key in data
         for key in ("peak_hour_active", "high_risk_day", "actual_activation_time")
@@ -117,8 +135,13 @@ def pjm_activation_budget(data, now):
 def peak_report(now, state):
     """Use an HA report only for the inspected PJM Sensor provider contract."""
     data = attrs(state)
+    if (
+        "integration_version" in data
+        and data["integration_version"] not in PJM_BUDGET_VERSIONS
+    ):
+        return "unsupported PJM Sensor version"
     if data.get("integration_version") in PJM_BUDGET_VERSIONS and not is_pjm_v231(data):
-        return "malformed PJM Sensor report"
+        return "invalid or malformed PJM Sensor report"
     heartbeat = is_pjm_v231(data) and not any(key in data for key in PEAK_SUCCESS)
     quality = freshness(now, state, 30, PEAK_SUCCESS, heartbeat=heartbeat)
     if heartbeat and quality == "fresh":

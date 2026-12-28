@@ -85,3 +85,14 @@ test("Cooling evidence disappears on withdrawal and never invents a peak credit"
   assert.doesNotMatch(ui.coolingPanel(study),/19 of 20|0.50/);
   assert.equal(ui.coolingPanel(null),"");
 });
+
+test("Conditions keeps outdoor observations and the actual thermostat target separate from forecasts",()=>{
+  const now="2026-12-28T17:15Z", time=Date.parse(now)/1000-300;
+  const data={actual:{now},history:[{time,outdoor:41,outdoor_rh:75,target:67}],
+    dashboard:{series:{wind:[[time,2]]}},forecast:[{start:"2026-12-28T18:00Z",end:"2026-12-28T19:00Z",temperature:42,humidity:69}],totals:{}};
+  const d=ui.dailyData(data);
+  assert.equal(d.observed("outdoor")[0][1],41);
+  assert.equal(d.observed("outdoor_rh")[0][1],75);
+  assert.equal(d.observed("target")[0][1],67);
+  assert.equal(d.weather("humidity")[0][1],69);
+});

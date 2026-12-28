@@ -1,4 +1,4 @@
-# HVAC Manager 0.5.0b2 • Shadow commissioning
+# HVAC Manager 0.5.0b5 • Shadow commissioning
 
 This local candidate adds measurement and simulation only. A passing lab run does not authorize installation, publication or thermostat control.
 

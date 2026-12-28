@@ -1,5 +1,14 @@
 # Release notes
 
+## v0.5.0b5 (prerelease)
+
+- Support a primary tracker per resident and keep clear occupancy reports valid between changes. Vacancy confirmation still requires 15 uninterrupted minutes.
+- Restore measured outdoor temperature and humidity on the Conditions chart.
+- Recognize the PJM Sensor 2.4.0 and 2.4.1 peak contracts and validate report age, timestamps and activation budgets.
+- Preserve 30 days of Shadow scores by equipment and sensor configuration. Interrupted windows count as gaps. Exact legacy configurations migrate on load.
+- Label provisional retail prices, hourly rollover and the late Chicago 11 PM quote. Withhold affected forecasts on unexpected price gaps.
+- For the optional retail template, follow the README to preserve missing supply as null.
+
 ## v0.5.0b2 (prerelease)
 
 - Added independent Shadow diagnostics for rare Stage 2 calls, learned price previews and daily economic replay. The final reported running average in minutes 55–59 estimates each hourly outcome.

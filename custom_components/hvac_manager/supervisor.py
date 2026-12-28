@@ -7,7 +7,6 @@ from .inputs import (
     HOUR,
     MINUTE,
     PEAK_SUCCESS,
-    PJM_BUDGET_VERSIONS,
     boolean,
     hour,
     is_pjm_v231,
@@ -26,7 +25,7 @@ def peak_declarations(now, sources, lead, *, hour_ending=(), report_times=None):
         if not fresh or not isinstance(data, dict):
             continue
         v231 = is_pjm_v231(data)
-        if data.get("integration_version") in PJM_BUDGET_VERSIONS and not v231:
+        if "integration_version" in data and not v231:
             continue
         if any(
             key in data and data[key] is not None and timestamp(data[key]) is None

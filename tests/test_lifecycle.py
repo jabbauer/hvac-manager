@@ -48,6 +48,14 @@ async def test_t13_entry_load_unload(hass, enable_custom_integrations, monkeypat
     payload = json.loads(message_to_json_bytes(view(manager)))
     assert payload["performance"][0]["eligible"] == 1
     assert len(payload["performance_seasons"]) == 1
+    # Seasonal summary generation must not replace the Conditions time series.
+    stamp = manager.snapshot.now.timestamp()
+    sample = {"time": stamp, "outdoor": 41.0, "outdoor_rh": 75.0, "target": 67.0}
+    with patch.dict(manager.records.history, {"observations": [sample]}):
+        chart = json.loads(message_to_json_bytes(view(manager)))
+        assert chart["performance_seasons"] == payload["performance_seasons"]
+        assert len(chart["history"]) == 1
+        assert sample.items() <= chart["history"][0].items()
     assert manager.plan is not None
 
     def frozen_plan(snap, *_args):

@@ -201,7 +201,7 @@ def view(manager):
             "retail": snap.quality.get("running"),
             "gas": "Marginal daily rates",
         }
-    rows = manager.records.history.get("observations", ())[-320:]
+    observations = manager.records.history.get("observations", ())[-320:]
     return {
         "schema_version": 1,
         "entry_id": manager.entry.entry_id,
@@ -224,10 +224,13 @@ def view(manager):
         }
         if getattr(manager, "performance", None) and manager.control.mode == "shadow"
         else {},
+        "performance_archived": manager.performance.archived_counts()
+        if hasattr(getattr(manager, "performance", None), "archived_counts")
+        else [],
         "performance_seasons": {
-            season: rows
+            season: season_rows
             for season in ("winter", "spring", "summer", "fall")
-            if (rows := manager.performance.summary(season))[0]["eligible"]
+            if (season_rows := manager.performance.summary(season))[0]["eligible"]
         }
         if getattr(manager, "performance", None)
         else {},
@@ -251,7 +254,7 @@ def view(manager):
                     "prediction_error",
                 )
             }
-            for row in rows
+            for row in observations
         ],
         "model": {
             "version": manager.model.version,
@@ -291,7 +294,9 @@ def view(manager):
             "masked_price": manager.masked_price,
         },
         "rates": {
-            "current_running": manager.prices.realtime,
+            "current_running": manager.prices.realtime
+            if snap.quality.get("running", "").startswith("live provisional")
+            else None,
             "current_expected": manager.prices.expected,
             "last_complete": manager.prices.final_hour,
             "hourly_error": manager.prices.error,

@@ -92,6 +92,7 @@ class ReturnLearning:
         self.approvals = settings.get("approvals", {})
         self.approval_bindings = settings.get("approval_bindings", {})
         self.zones = frozenset(settings.get("work_zones", ())) - {"zone.home"}
+        self.primary = presence.get("primary_trackers", {})
         self.exclusions = presence.get("exclusions", {})
         self.max_age = timedelta(
             minutes=presence.get("tracker_age_minutes", DEFAULT_TRACKER_AGE_MINUTES)
@@ -226,6 +227,9 @@ class ReturnLearning:
         count = Counter(source for links in self.topology.values() for source in links)
         for person in self.people:
             sources = self.topology.get(person, ())
+            primary = self.primary.get(person)
+            if primary:
+                sources = (primary,) if primary in sources else ()
             self.sources[person] = tuple(
                 source for source in sources if count[source] == 1
             )

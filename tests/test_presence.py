@@ -179,12 +179,21 @@ async def test_options_collect_exclusions_separately_for_each_person():
         initial["data_schema"]({"mode": "phones", "people": ["person.a", "person.b"]})
     )
     assert form["description_placeholders"] == {"person": "Resident A"}
+    rejected = await flow.async_step_presence_devices(
+        {"primary": "device_tracker.shared", "excluded": ["device_tracker.shared"]}
+    )
+    assert rejected["errors"] == {"primary": "invalid_primary"}
     second = await flow.async_step_presence_devices(
-        form["data_schema"]({"excluded": ["device_tracker.shared"]})
+        form["data_schema"](
+            {"primary": "device_tracker.a_phone", "excluded": ["device_tracker.shared"]}
+        )
     )
     assert second["description_placeholders"] == {"person": "Resident B"}
     result = await flow.async_step_presence_devices(second["data_schema"]({}))
     assert result["data"]["stage_source"] == "climate.example"
+    assert result["data"]["presence"]["primary_trackers"] == {
+        "person.a": "device_tracker.a_phone"
+    }
     assert result["data"]["presence"]["exclusions"] == {
         "person.a": ["device_tracker.shared"],
         "person.b": [],
@@ -455,3 +464,75 @@ def test_only_matching_resident_return_consumes_future_occurrence_even_with_expl
     control.ready = None
     assert update(60).occurrence.startswith("person.b/")
     assert original.occurrence in control.shadow_return["consumed"]
+
+
+def test_primary_phone_and_secondary_home_veto():
+    phone, watch = "device_tracker.phone", "device_tracker.watch"
+    person = "person.resident"
+    states = {
+        person: report("not_home", device_trackers=[phone, watch]),
+        phone: report("not_home"),
+        watch: report("unknown"),
+    }
+    cfg = {"people": [person], "mode": "phones"}
+    old = Presence(cfg)
+    old.update(states, NOW)
+    assert old.away_since is None
+    presence = Presence({**cfg, "primary_trackers": {person: phone}})
+    presence.update(states, NOW)
+    presence.update(states, NOW + 15 * MINUTE)
+    assert presence.decision.state == "away"
+    states[watch] = report("home")
+    presence.update(states, NOW + 16 * MINUTE)
+    assert presence.decision.state == "occupied"
+    states[watch] = report("not_home")
+    for invalid in [report("unavailable"), report("not_home", minutes_ago=181)]:
+        states[phone] = invalid
+        presence.update(states, NOW + 17 * MINUTE)
+        assert presence.away_since is None
+    states[person] = report("not_home", device_trackers=[watch])
+    presence.update(states, NOW + 18 * MINUTE)
+    assert presence.away_since is None
+
+
+def test_either_quiet_basement_with_stale_phones_and_vetoes():
+    basement, room = "binary_sensor.basement", "binary_sensor.room"
+    presence = Presence(
+        {
+            "mode": "either",
+            "occupancy": [basement, room],
+            "people": ["person.a", "person.b"],
+        }
+    )
+    states = {
+        basement: report("off", minutes_ago=770),
+        room: report("on"),
+        "person.a": report("work", minutes_ago=184),
+        "person.b": report("unknown"),
+    }
+
+    def check(t, expected):
+        presence.update(states, NOW + t * MINUTE)
+        assert presence.decision.state == expected
+
+    check(-1, "occupied")
+    states[room] = report("off")
+    check(0, "uncertain")
+    assert presence.away_since == NOW
+    check(14, "uncertain")
+    check(15, "away")
+    states[room] = report("on")
+    check(16, "occupied")
+    states[room] = report("off")
+    check(17, "uncertain")
+    states[basement] = report("unavailable")
+    check(30, "uncertain")
+    assert presence.away_since is None
+    states[basement] = report("off", restored=True)
+    check(32, "uncertain")
+    assert presence.away_since is None
+    states[basement] = report("off", minutes_ago=800)
+    check(33, "uncertain")
+    check(48, "away")
+    states["person.a"] = report("home")
+    check(49, "occupied")

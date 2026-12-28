@@ -101,7 +101,7 @@ async def exercise(phase, config):
     old = phase in ("previous", "rollback")
     fresh = phase in ("fresh", "previous")
     version = manifest_version(config / INTEGRATION)
-    assert version == ("0.1.5" if old else "0.5.0b2")
+    assert version == ("0.1.5" if old else "0.5.0b5")
     async with async_test_home_assistant(config_dir=str(config)) as hass:
         del hass.data[loader.DATA_CUSTOM_COMPONENTS]
         frame.async_setup(hass)

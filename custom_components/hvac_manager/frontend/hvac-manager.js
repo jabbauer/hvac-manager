@@ -637,6 +637,7 @@ function performancePanel(data) {
     <div class="top"><h2>Indoor forecast accuracy</h2><small>Shadow · Last 30 Chicago dates</small></div>
     <p class="note">Mean absolute error in °F. Shorter bars are better. “Unchanged” predicts the starting temperature throughout. Positive bias means the forecast was too warm.</p>
     ${rows.length?`<div class="score-grid">${cards}</div>`:"<p>Performance measurements unavailable on this backend.</p>"}
+    ${data.performance_archived?.length ? `<p class="note">Current equipment and sensors only. Other configurations retained separately · ${data.performance_archived.map(n=>Number(n)+" quarters").join(", ")}.</p>` : ""}
     <p class="note">One plan per quarter hour at most. We compare only windows with verified heating stages and at most one minute of different equipment operation. Missing data, open or unknown doors and interruptions are excluded. Overlapping windows share observations.</p>
     ${recoveryScores(data.recovery_scores)}
     ${coolingPanel(data.cooling_study)}
@@ -725,6 +726,7 @@ function dayPanel(view,container) {
   </header>`;
   refreshDayLayout(container, `${page}-${graphs.length}`, `${header}
     <section>${body}${loss||page==="Performance"?"":`<label>Hour <input type="range" min="0" max="${n-1}" value="${d.selected}"><output></output></label>
+    ${page==="Today" && actual?.quality?.running ? `<p class="note">Retail · ${escape(actual.quality.running)}. Day-ahead · ${escape(actual.quality.day_ahead)}.</p>` : ""}
     <p class="note">Shaded area shows projections. ${d.peaks.length?"Orange marks peak protection. ":""}${after?"":"No current equipment plan. "}${page==="Today"?`Equipment coverage · ${duration(before)} observed, ${duration(after)} planned. Targets are model values. Past prices are combined estimates and may be provisional. Day-ahead dots show available quotes.`:"HomeKit readings hold until changed. Gaps indicate missing data. Weather forecasts start next hour."}</p>`}</section>`);
   if (restore && !container.contains(focused)) container.querySelector(restore)?.focus({preventScroll:true});
   const redraw=()=>dayPanel(view,container);

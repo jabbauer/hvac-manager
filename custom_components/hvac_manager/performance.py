@@ -7,7 +7,35 @@ from dataclasses import dataclass
 from datetime import timedelta
 from math import isfinite
 
-from .const import CHICAGO
+from .const import CHICAGO, EQUIPMENT
+
+THERMAL_KEYS = (
+    "thermostat",
+    "stage_source",
+    "indoor",
+    "humidity",
+    "weather",
+    "door_1",
+    "door_2",
+    "ecobee_thresholds",
+    "minimum_on_times",
+    "separation",
+    *EQUIPMENT,
+)
+SCORE_KEYS = ("score_days", "score_origins")
+
+
+def _scope(settings):
+    encoded = json.dumps(settings, sort_keys=True, default=str).encode()
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def _interrupt(rows_by_day):
+    for rows in rows_by_day.values():
+        for row in rows.values():
+            if count := row.pop("pending", 0):
+                row["gap"] = row.get("gap", 0) + count
+
 
 HORIZONS = (30, 60, 180)
 QUARTER = 900
@@ -106,27 +134,42 @@ class Performance:
         self.previous = None
         self.day = None
         self.last_slot = history.get("score_slot", -1)
+        _interrupt(history.get("score_days", {}))
         self.configure(settings or {})
-        for rows in history.get("score_days", {}).values():
-            for row in rows.values():
-                # In-flight intervals cannot be reconstructed across downtime.
-                if count := row.pop("pending", 0):
-                    row["gap"] = row.get("gap", 0) + count
 
     def configure(self, settings):
-        # Equipment settings can change at runtime. Keep only the current
-        # cohort, preserving the issue watermark across reloads.
-        stable = {k: v for k, v in settings.items() if not k.startswith("_")}
-        encoded = json.dumps(stable, sort_keys=True, default=str).encode()
-        scope = hashlib.sha256(encoded).hexdigest()[:16]
-        if self.history.get("score_scope") != scope:
-            self.pending.clear()
-            self.recovery_pending.clear()
-            self.recovery.clear()
-            self.previous = None
-            self.history["score_scope"] = scope
-            self.history.pop("score_days", None)
-            self.history.pop("score_origins", None)
+        # Match legacy scores only to their exact original settings. If ecobee
+        # loads late, its earlier cohort can be resumed once thresholds arrive.
+        h = self.history
+        scope = "thermal:" + _scope(
+            {k: settings[k] for k in THERMAL_KEYS if k in settings}
+        )
+        legacy = _scope({k: v for k, v in settings.items() if not k.startswith("_")})
+        old = h.get("score_scope")
+        if old in (scope, legacy):
+            h["score_scope"] = scope
+            return
+        self.pending.clear()
+        self.recovery_pending.clear()
+        self.recovery.clear()
+        self.previous = self.day = None
+        _interrupt(h.get("score_days", {}))
+        archive = h.setdefault("score_cohorts", {})
+        previous = {key: h.pop(key, {}) for key in SCORE_KEYS}
+        if old and any(previous.values()):
+            archive[old] = previous
+        restored = archive.pop(scope, None)
+        if restored is None:
+            restored = archive.pop(legacy, None)
+        if restored:
+            h.update(restored)
+        h["score_scope"] = scope
+
+    def archived_counts(self):
+        return [
+            sum(len(slots) for slots in cohort.get("score_origins", {}).values())
+            for cohort in self.history.get("score_cohorts", {}).values()
+        ]
 
     def bucket(self, window):
         days = self.history.setdefault("score_days", {})
@@ -244,11 +287,16 @@ class Performance:
         if self.day != day.isoformat():
             self.day = day.isoformat()
             oldest = (day - timedelta(days=KEEP_DAYS - 1)).isoformat()
-            for section in ("score_days", "score_origins"):
-                days = self.history.get(section, {})
-                for key in list(days):
-                    if key < oldest:
-                        del days[key]
+            archive = self.history.get("score_cohorts", {})
+            for cohort in (self.history, *archive.values()):
+                for section in SCORE_KEYS:
+                    days = cohort.get(section, {})
+                    for key in list(days):
+                        if key < oldest:
+                            del days[key]
+            for name, cohort in list(archive.items()):
+                if not any(cohort.get(k) for k in SCORE_KEYS):
+                    del archive[name]
         slot = int(now // QUARTER)
         if (
             shadow

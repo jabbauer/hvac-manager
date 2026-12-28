@@ -8,7 +8,7 @@ import pytest
 
 from custom_components.hvac_manager import api, coordinator
 from custom_components.hvac_manager.const import CHICAGO, DEFAULTS
-from custom_components.hvac_manager.coverage import starts, validate
+from custom_components.hvac_manager.coverage import publication_policy, starts, validate
 from custom_components.hvac_manager.inputs import HOUR, MINUTE, peak_report
 from custom_components.hvac_manager.price_learning import collect_hour
 from custom_components.hvac_manager.rates import Prices, day_ahead
@@ -219,7 +219,7 @@ def test_opt_in_snapshot():
     assert c.send_result.call_count == 3
 
 
-@pytest.mark.parametrize("version", ["2.3.1", "2.4.0b1"])
+@pytest.mark.parametrize("version", ["2.3.1", "2.4.0b1", "2.4.0", "2.4.1"])
 def test_pjm_budget_compatibility(version):
     now = sample("2026-07-01")[0]
     data = dict(
@@ -312,3 +312,93 @@ def test_match_pjm_entry_generation():
     runtime.prices[entity] = data
     entry.runtime_data = None
     assert polling_evidence(hass, registry, entity) is None
+
+
+@pytest.mark.parametrize("version", ["2.4.0", "2.4.1"])
+def test_stable_pjm_contract(version):
+    from custom_components.hvac_manager.inputs import PEAK_HEARTBEAT
+
+    now = sample("2026-07-01")[0]
+    data = dict(
+        integration_version=version,
+        peak_hour_active=True,
+        high_risk_day=True,
+        actual_activation_time=now.isoformat(),
+        max_daily_curtailment_minutes=60,
+        curtailment_minutes_used=0,
+        predicted_peak_time=now.isoformat(),
+    )
+    state = SimpleNamespace(state="ok", attributes=data, last_reported=now)
+    assert peak_report(now, state) == PEAK_HEARTBEAT
+    assert peak_declarations(
+        now, [("pjm", data, True)], 10 * MINUTE, report_times={"pjm": now}
+    )
+    assert peak_report(now + 31 * MINUTE, state) == "stale"
+    for bad in [
+        dict(integration_version="2.4.2"),
+        dict(high_risk_day="false"),
+        dict(curtailment_minutes_used=-1),
+        dict(max_daily_curtailment_minutes=True),
+        dict(locked_peak_time="2026-07-01T10:00:00"),
+    ]:
+        state.attributes = {**data, **bad}
+        assert peak_report(now, state) not in ("fresh", PEAK_HEARTBEAT)
+        assert not peak_declarations(
+            now,
+            [("pjm", state.attributes, True)],
+            10 * MINUTE,
+            report_times={"pjm": now},
+        )
+
+
+@pytest.mark.parametrize("h", [12, 13, 14])
+def test_publication_window(h):
+    now, raw, c, ts = sample(h=h)
+    raw["hourly_prices"].pop()
+    c["h23"] = None
+    da, masked, coverage, _ = run(now, raw, c)
+    assert not masked
+    prices = Prices()
+    prices.history[ts[-1] - 24 * HOUR] = (-0.02, "partial")
+    slots = prices.update(now, da, 0, None, None, ())
+    q = {"running": "fresh"}
+    result = publication_policy(
+        now, slots, q, coverage, configured=True, live=True, seen=True
+    )
+    assert result[0].price == 0 and "live provisional" in q["running"]
+    assert result[23 - h].price == (-0.02 if h < 14 else None)
+    assert ("historical estimate" in q["day_ahead"]) == (h < 14)
+    assert result[24 - h :] == slots[24 - h :]
+
+
+def test_expected_rollover_and_loss():
+    now, raw, c, ts = sample(h=11)
+    da, _, coverage, _ = run(now, raw, c)
+    prices = Prices()
+    prices.update(now - MINUTE, da, -0.01, now - MINUTE, 12, ())
+
+    def check(m, reason="missing", value=None):
+        stamp = now + m * MINUTE
+        slots = prices.update(stamp, da, value, None, None, ())
+        q = {"running": reason}
+        result = publication_policy(
+            stamp,
+            slots,
+            q,
+            coverage,
+            configured=True,
+            live=value is not None,
+            seen=prices.realtime is not None,
+        )
+        assert result[1:] == slots[1:]
+        return result[0].price, q["running"]
+
+    assert check(0, "previous billing hour")[0] == da[now]
+    assert prices.history[now - HOUR][0] == -0.01
+    assert check(1, "invalid")[0] is None
+    assert "awaiting" in check(14)[1]
+    assert check(15)[0] is None
+    prices = Prices()
+    assert check(6, "fresh", -0.05)[0] == -0.05
+    assert check(7)[0] is None
+    assert prices.realtime == -0.05

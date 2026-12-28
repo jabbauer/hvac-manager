@@ -243,6 +243,13 @@ class HVACOptions(config_entries.OptionsFlow):
                         if key in settings
                     },
                     **user_input,
+                    "primary_trackers": {
+                        person: entity
+                        for person, entity in settings.get(
+                            "primary_trackers", {}
+                        ).items()
+                        if person in people
+                    },
                     "exclusions": {
                         person: list(settings.get("exclusions", {}).get(person, ()))
                         for person in people
@@ -310,39 +317,61 @@ class HVACOptions(config_entries.OptionsFlow):
             trackers = linked_trackers(state)
             if trackers:
                 self.presence_person = person
-                return self.async_show_form(
-                    step_id="presence_devices",
-                    description_placeholders={"person": state.name},
-                    data_schema=vol.Schema(
-                        {
-                            vol.Optional(
-                                "excluded",
-                                default=[
-                                    entity
-                                    for entity in self.presence_options["exclusions"][
-                                        person
-                                    ]
-                                    if entity in trackers
-                                ],
-                            ): selector.EntitySelector(
-                                selector.EntitySelectorConfig(
-                                    domain="device_tracker",
-                                    include_entities=list(trackers),
-                                    multiple=True,
-                                )
-                            ),
-                        }
-                    ),
-                )
+                return self.presence_device_form(state, trackers)
         return self.async_create_entry(
             title="",
             data={**self.config_entry.options, "presence": self.presence_options},
         )
 
-    async def async_step_presence_devices(self, user_input):
-        self.presence_options["exclusions"][self.presence_person] = user_input.get(
-            "excluded", []
+    def presence_device_form(self, state, trackers, errors=None):
+        person = self.presence_person
+        primary = self.presence_options["primary_trackers"].get(person)
+        choices = list(trackers)
+        default = {"default": primary} if primary in choices else {}
+        return self.async_show_form(
+            step_id="presence_devices",
+            description_placeholders={"person": state.name if state else person},
+            errors=errors or {},
+            data_schema=vol.Schema(
+                {
+                    vol.Optional("primary", **default): selector.EntitySelector(
+                        selector.EntitySelectorConfig(
+                            domain="device_tracker", include_entities=choices
+                        )
+                    ),
+                    vol.Optional(
+                        "excluded",
+                        default=[
+                            entity
+                            for entity in self.presence_options["exclusions"][person]
+                            if entity in trackers
+                        ],
+                    ): selector.EntitySelector(
+                        selector.EntitySelectorConfig(
+                            domain="device_tracker",
+                            include_entities=choices,
+                            multiple=True,
+                        )
+                    ),
+                }
+            ),
         )
+
+    async def async_step_presence_devices(self, user_input):
+        person = self.presence_person
+        state = self.hass.states.get(person)
+        trackers = linked_trackers(state)
+        excluded = user_input.get("excluded", [])
+        primary = user_input.get("primary")
+        if primary and (primary not in trackers or primary in excluded):
+            return self.presence_device_form(
+                state, trackers, {"primary": "invalid_primary"}
+            )
+        self.presence_options["exclusions"][person] = excluded
+        if primary:
+            self.presence_options["primary_trackers"][person] = primary
+        else:
+            self.presence_options["primary_trackers"].pop(person, None)
         return self.next_presence_person()
 
     async def async_step_recovery(self, user_input=None):

@@ -232,3 +232,33 @@ def test_cancelled_or_discontinuous_recovery_never_scores():
     assert len(scores.recovery_pending) == 2
     scores.check_deadline(T + timedelta(minutes=1), None)
     assert not scores.recovery and not scores.recovery_pending
+
+
+def test_legacy_history_late_thresholds_and_resident_changes():
+    import hashlib
+    import json
+
+    settings = {"thermostat": "climate.test", "stage_delta": 4, "residents": ["one"]}
+    history = {}
+    scores = Performance(history, settings)
+    scores.observe(reading(0), True)
+    scores.issue(reading(0), forecast())
+    for i in range(1, 31):
+        scores.observe(reading(i), True)
+    history["score_scope"] = hashlib.sha256(
+        json.dumps(settings, sort_keys=True).encode()
+    ).hexdigest()[:16]
+    scores = Performance(history, {"thermostat": "climate.test"})
+    assert scores.archived_counts() == [3]
+    scores.configure(settings)
+    assert scores.summary()[0]["matched"] == 1
+    assert scores.summary()[1]["gap"] == 1
+    scores = Performance(history, dict(settings, residents=["two"]))
+    assert scores.summary()[0]["matched"] == 1
+    scores.configure(dict(settings, stage_delta=5))
+    assert scores.archived_counts() == [3]
+    assert not scores.summary()[0]["matched"]
+    scores.configure(settings)
+    assert scores.summary()[0]["matched"] == 1
+    assert scores.summary()[1]["gap"] == 1
+    assert scores.archived_counts() == []

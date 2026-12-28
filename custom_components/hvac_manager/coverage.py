@@ -1,5 +1,6 @@
 """Validate dated PJM supply before accepting a combined day-ahead quote."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -320,3 +321,60 @@ def validate(
         },
         {"dated": True, "pair": pair, "confirmed": confirmed, **unverified},
     )
+
+
+def publication_policy(now, slots, quality, coverage, *, configured, live, seen):
+    """Limit only affected forecasts. Never manufacture an accounting observation."""
+    result = list(slots)
+    current = result[0]
+    if live:
+        quality["running"] = "live provisional" + (
+            " · slot count unavailable"
+            if "slot count unavailable" in quality["running"]
+            else ""
+        )
+    elif configured:
+        reason = quality["running"]
+        waiting = (
+            not seen
+            and now - hour(now) < 15 * MINUTE
+            and reason in ("missing", "previous billing hour")
+        )
+        if waiting:
+            label = "awaiting first interval" + (
+                " · day-ahead estimate"
+                if current.da is not None
+                else " · no day-ahead quote"
+            )
+            result[0] = replace(current, price=current.da, price_quality=label)
+        else:
+            label = "degraded · current average " + reason
+            result[0] = replace(current, price=None, price_quality=label)
+        quality["running"] = label
+    if coverage and coverage["missing"]:
+        status = coverage["status"]
+        missing = set(coverage["missing"])
+        waiting = status in ("pending", "delayed")
+        label = (
+            "11 PM Central · " + status + " PJM publication"
+            if waiting
+            else status.replace("_", " ")
+        )
+        estimate = False
+        for i, slot in enumerate(result):
+            if slot.start.timestamp() not in missing or (i == 0 and live):
+                continue
+            keep = (
+                waiting
+                and slot.price_quality == "historical estimate"
+                and slot.price is not None
+            )
+            estimate |= keep
+            result[i] = replace(
+                slot,
+                price=slot.price if keep else None,
+                price_quality=label
+                + (" · historical estimate" if keep else " · unavailable"),
+            )
+        quality["day_ahead"] = label + (" · historical estimate" if estimate else "")
+    return tuple(result)
