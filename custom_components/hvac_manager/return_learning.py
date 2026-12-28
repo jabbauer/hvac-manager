@@ -66,11 +66,12 @@ def episode(resident, generation, departure, arrival, known, quality, reason=Non
 class ResidentObservation:
     """Use only continuous evidence from this runtime and source generation."""
 
-    def __init__(self, resident, generation, start, max_age):
+    def __init__(self, resident, generation, start, max_age, work_limit=WORK_LIMIT):
         self.resident = resident
         self.generation = generation
         self.start = start
         self.max_age = max_age
+        self.work_limit = work_limit
         self.pending = None
         self.home_since = None
         self.armed = False
@@ -109,13 +110,13 @@ class ResidentObservation:
             if report.state != "work":
                 self.work_expiry.pop(source, None)
             elif source == work_entry and self.armed and expiry and now <= expiry:
-                self.work_expiry.setdefault(source, report.at + WORK_LIMIT)
+                self.work_expiry.setdefault(source, report.at + self.work_limit)
             if report.state == "missing":
                 missing.append("tracker_unavailable")
                 continue
             extension = self.work_expiry.get(source)
             if extension:
-                on_exception |= now > extension - WORK_LIMIT + self.max_age
+                on_exception |= now > extension - self.work_limit + self.max_age
                 expiry = extension
             if expiry is None or now > expiry:
                 missing.append(
@@ -259,6 +260,7 @@ def replay_episodes(resident, generation, changes, known):
         for at, state in reports
     )
     home_since = departure = arrival = None
+    armed = False
     for at, simultaneous in groupby(events, key=lambda item: item[0]):
         if arrival and at - arrival >= HOME_GRACE:
             yield episode(
@@ -282,10 +284,14 @@ def replay_episodes(resident, generation, changes, known):
         elif all(value == "away" for value in states.values()):
             if arrival:
                 departure = arrival = None
-            if home_since and at - home_since >= HOME_GRACE and departure is None:
+                armed = False
+            if home_since and at - home_since >= HOME_GRACE:
+                armed = True
+            if armed and departure is None:
                 departure = at
             home_since = None
         else:
+            armed = False
             home_since = departure = arrival = None
     if arrival and known - arrival >= HOME_GRACE:
         yield episode(

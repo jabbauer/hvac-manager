@@ -258,6 +258,12 @@ def baseline(snap, settings, bounds, margin=1.0, mode_since=None):
         ):
             mode = other
     if mode == "heat":
+        presence = settings.get("presence") or {}
+        if presence.get("recovery_enabled") and snap.tier == "normal":
+            targets = presence.get("targets", {})
+            key = "heat_away" if settings.get("_confirmed_away") else "heat_occupied"
+            if (preferred := targets.get(key)) is not None:
+                return Demand(mode, min(high, max(low, preferred)))
         return Demand(mode, low + margin)
     if mode == "cool":
         return Demand(mode, high - margin)

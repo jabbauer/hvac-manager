@@ -31,6 +31,7 @@ def origin_supported(row):
     return (
         row.get("running") is not None
         and row.get("decay") is not None
+        and row.get("da") is not None
         and row["hour"] <= row["decision_at"] < row["hour"] + HOUR_SECONDS
         and row["da_at"] <= row["decision_at"]
         and unambiguous(row["hour"])
@@ -44,6 +45,7 @@ def paired_rows(rows, horizon, known_before, *, training):
         target = rows.get(end)
         if (
             target is None
+            or target.get("da") is None
             or target.get("final_at", float("inf")) >= known_before
             or target["final_at"] < end + HOUR_SECONDS
             or not origin_supported(origin)
@@ -376,12 +378,18 @@ def collect_hour(
                 and unambiguous(target)
                 and number(price) is not None
             ):
-                rows.setdefault(
-                    str(int(target)), {"hour": target, "da": price, "da_at": stamp}
-                )
+                key = str(int(target))
+                if rows.get(key, {}).get("da") is None:
+                    rows[key] = {
+                        **rows.get(key, {}),
+                        "hour": target,
+                        "da": price,
+                        "da_at": stamp,
+                    }
         current = rows.get(str(int(start)))
         if (
             current is not None
+            and current.get("da") is not None
             and 1 <= (count or 0) < 12
             and running is not None
             and decay is not None
@@ -399,14 +407,80 @@ def collect_hour(
         if (item := rows.get(key)) is not None and target < start:
             value, provenance = settlement
             if provenance.startswith("finalized supply") and number(value) is not None:
-                if value != item.get("final"):
-                    rows[key] = {**item, "final": value, "final_at": stamp}
+                if (
+                    value != item.get("final")
+                    or item.get("label_source") == "last_average"
+                ):
+                    rows[key] = {
+                        **item,
+                        "final": value,
+                        "final_at": stamp,
+                        "label_source": "verified",
+                        "blocked": False,
+                    }
                     changed = True
-            elif "final" in item:
+            else:
                 rows[key] = {
                     key: value
                     for key, value in item.items()
-                    if key not in ("final", "final_at")
-                }
+                    if key not in ("final", "final_at", "label_source")
+                } | {"blocked": True}
                 changed = True
     return changed
+
+
+def preview_prices(hourly, now, expired=lambda: False):
+    """Fit an observation-only challenger even before enough economic replays exist."""
+    rows = {r["hour"]: r for r in hourly if r["da_at"] < now}
+    result = {
+        "close_hours": sum(r.get("final_at", now) < now for r in rows.values()),
+        "forecast_status": "collecting",
+    }
+    pairs = {h: list(paired_rows(rows, h, now, training=False)) for h in HORIZONS}
+    days = sorted(
+        set.intersection(
+            *(
+                {local_time(a["hour"]).date() for a, _ in group}
+                for group in pairs.values()
+            )
+        )
+    )
+    days = [day for day in days if day < local_time(now).date()]
+    if len(days) < 4:
+        return result
+    selected = days[-3:]
+    cutoff = datetime.combine(
+        selected[0], datetime.min.time(), tzinfo=CHICAGO
+    ).timestamp()
+    betas = {}
+    errors = {m: [] for m in METHODS}
+    for h in HORIZONS:
+        if expired():
+            return result
+        train = sorted(
+            paired_rows(rows, h, cutoff, training=True),
+            key=lambda pair: pair[0]["hour"],
+        )
+        if len(train) < MIN_PAIRS:
+            return result
+        betas[h] = ridge(train, choose_penalty(train))
+        for a, b in pairs[h]:
+            if local_time(a["hour"]).date() not in selected:
+                continue
+            for m in METHODS:
+                predicted = forecast(
+                    m, h, b["da"], a["running"], a["da"], a["decay"], betas
+                )
+                errors[m].append(abs(predicted - b["final"]))
+    mae = {m: mean(e) for m, e in errors.items()}
+    result.update(
+        forecast_status="preview"
+        if mae["learned"] < mae["decay"]
+        else "decay_preferred",
+        preview_mae=mae,
+        preview_days=len(selected),
+        preview_pairs=len(errors["learned"]),
+        preview_dates=[day.isoformat() for day in selected],
+        preview_betas={str(h): b for h, b in betas.items()},
+    )
+    return result

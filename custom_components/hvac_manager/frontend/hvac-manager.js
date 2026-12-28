@@ -72,13 +72,21 @@ function experimentRows({calibration, prices, staging, risk}) {
   const rows = [
     ["Stage calibration", [status(calibration), calibration?.approach].filter(Boolean).join(" · ")],
     ["Recorded heating calls", calibration?.recorded_calls ?? 0],
-    ["Independent training calls · Stage 1 / Stage 2", [1, 2].map(stage => calibration?.training_calls?.[stage] ?? 0).join(" / ")],
+    ["Independent training calls · Stage 1 / Stage 2", [1, 2].map(stage => calibration?.training_calls?.[stage] ?? "—").join(" / ")],
     ["Learned prices", status(prices)],
     ["Price evidence", `${prices?.hours ?? 0} hourly records · ${prices?.held_out_days ?? 0} held-out days · ${prices?.replayed_days ?? 0} simulated days`],
     ["Scenario risk", status(risk)],
+    ["Last independent validation", calibration?.checked ? new Date(calibration.checked * 1000).toLocaleString() : "Pending"],
+    ["Hourly average outcomes", `${prices?.close_hours ?? "—"} labeled hours · ${prices?.episodes ?? "—"} saved replay days`],
+    ["Forecast trial", readable(prices?.forecast_status ?? "pending")],
+    ...(prices?.preview_mae ? [["Trial MAE · decay / learned", ["decay","learned"].map(k=>fixed(prices.preview_mae[k]*100,2)).join(" / ")+" ¢/kWh"]] : []),
   ];
   if (calibration?.verified_calls) rows.splice(2, 0, ["Verified recorded calls · Stage 1 / Stage 2",
     [1, 2].map(stage => calibration.verified_calls[stage] ?? 0).join(" / ")]);
+  if (prices?.preview_curve?.length) rows.push(["Trial forecast · observation only", prices.preview_curve.map(x=>"+"+x.hours+"h "+fixed(x.price*100,2)+" ¢/kWh").join(" · ")]);
+  const cold = calibration?.cold_stage_2;
+  if (cold) rows.push(["Cold-weather Stage 2", [fixed(cold.gap,1)+" °F gap", cold.training+" training", (cold.holdout ?? "—")+" holdout", readable(cold.reason ?? "pending")].join(" · ")]);
+  if (calibration?.rare_stage_2) rows.push(["Stage 2", "Limited evidence · Shadow only"]);
   if (calibration?.applicability) rows.push(["Applicable indoor–outdoor gap", `${calibration.applicability.map(gap => fixed(gap)).join(" to ")} °F`]);
   for (const [stage, state] of Object.entries(calibration?.stage_status ?? {})) {
     const calls = calibration.holdout_stage_calls?.[stage];

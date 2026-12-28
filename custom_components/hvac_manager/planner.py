@@ -779,7 +779,16 @@ def plan(snap, model, settings, gas, bounds, deadline=None):
                         snap.indoor,
                     )
                     if current.target > previous + 1:
-                        targets.append(previous + 1)
+                        floor = (
+                            base_target
+                            if (
+                                (settings.get("presence") or {}).get("recovery_enabled")
+                                and not settings.get("_confirmed_away")
+                                and snap.tier == "normal"
+                            )
+                            else bounds[0]
+                        )
+                        targets.append(max(floor, previous + 1))
                 targets = {
                     min(bounds[1], max(bounds[0], value)): None for value in targets
                 }

@@ -93,6 +93,7 @@ from .supervisor import (
     window,
 )
 from .types import Demand, Ready
+from .validation import collect_closes, due, last_average, recorder_closes, run_checks
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -173,6 +174,8 @@ class Manager:
         self.planning_inputs = None
         self.learning = None
         self.metrics = None
+        self.validation_task = None
+        self.validation_loaded = False
         self.fit_task = None
         self.fit_at = None
         self.last_flush = None
@@ -315,7 +318,11 @@ class Manager:
         if self.closed or self.snapshot is None:
             return
         now = datetime.now(UTC)
+        was_away = self.confirmed_away()
         self.refresh_presence(now)
+        if was_away != self.confirmed_away():
+            self.refresh()
+            return
         if self.control.mode == "shadow":
             previous = dumps(self.control.shadow_return, sort_keys=True)
             self.update_shadow(replace(self.snapshot, now=now))
@@ -687,7 +694,7 @@ class Manager:
                     snapshot,
                     self.control,
                     self.conditions,
-                    self.settings,
+                    {**self.settings, "_confirmed_away": self.confirmed_away()},
                     bounds,
                     self.plan,
                 )
@@ -724,6 +731,10 @@ class Manager:
                 eager_start=False,
             )
 
+    def confirmed_away(self):
+        decision = getattr(getattr(self, "presence", None), "decision", None)
+        return getattr(decision, "state", None) == "away"
+
     async def planning(self):
         try:
             while self.plan_again and not self.closed:
@@ -739,6 +750,7 @@ class Manager:
                 model = self.model
                 settings = {
                     **self.settings,
+                    "_confirmed_away": self.confirmed_away(),
                     "mode_since": self.conditions.mode_since,
                     "manual_off": self.control.manual_off,
                     "last_cooling_end": self.metrics.last_cooling_end,
@@ -835,8 +847,90 @@ class Manager:
                         scores.issue(snapshot, result)
                     self.queue_evaluation()
                     self.publish()
+                    if self.control.mode == "shadow" and hasattr(
+                        self, "validation_task"
+                    ):
+                        self.schedule_validation(snapshot, model, settings, gas)
         finally:
             self.worker = None
+
+    def schedule_validation(self, snap, model, settings, gas):
+        if self.validation_task or self.closed:
+            return
+        data = self.experiments.data()
+        flags = due(
+            data,
+            self.records.history.get("stage_calls", ()),
+            snap.now,
+            self.experiments.origin,
+        )
+        if not any(flags) and self.validation_loaded:
+            return
+        bounds = window(snap, settings, self.learning.boundary(snap))
+        self.validation_task = self.entry.async_create_background_task(
+            self.hass,
+            self.validate_shadow(snap, model, settings, gas, bounds, data, flags),
+            "HVAC Manager independent Shadow validation",
+            eager_start=False,
+        )
+
+    async def validate_shadow(self, snap, model, settings, gas, bounds, data, flags):
+        def active():
+            return (
+                not self.closed
+                and self.control.mode == "shadow"
+                and self.records.history.get("shadow_experiments") is data
+            )
+
+        try:
+            fit, daily = flags
+            if not self.validation_loaded:
+                entity = settings.get("running")
+                if entity and "recorder" in self.hass.config.components:
+                    try:
+                        from homeassistant.components.recorder import get_instance
+
+                        samples = await get_instance(self.hass).async_add_executor_job(
+                            recorder_closes,
+                            self.hass,
+                            entity,
+                            snap.now - timedelta(days=30),
+                            snap.now,
+                        )
+                        if not active():
+                            return
+                        if collect_closes(data["prices"], snap.now, samples):
+                            self.experiments.price_revision += 1
+                            fit = True
+                    except Exception:
+                        _LOGGER.exception("Shadow hourly average history unavailable")
+                self.validation_loaded = True
+            if not active() or not (fit or daily):
+                return
+            evidence = self.experiments.capture()
+            report, episode = await self.hass.async_add_executor_job(
+                run_checks,
+                snap,
+                model,
+                settings,
+                gas,
+                bounds,
+                evidence,
+                fit,
+                daily,
+            )
+            if not active():
+                return
+            if report:
+                data["diagnostics"] = report
+            if daily and snap.revision == self.snapshot.revision:
+                data["replay_attempt"] = snap.now.timestamp()
+                self.experiments.remember(episode)
+            self.publish()
+        except Exception:
+            _LOGGER.exception("Independent Shadow validation failed")
+        finally:
+            self.validation_task = None
 
     @callback
     def schedule_boundary(self, now, peaks):
@@ -1550,6 +1644,14 @@ class Manager:
             outdoor_fresh,
             coverage["missing"] if coverage else (),
         )
+        if self.control.mode == "shadow" and hasattr(self.experiments, "data"):
+            sample = last_average(rt_st, snapshot.now) if running is not None else None
+            if collect_closes(
+                self.experiments.data()["prices"],
+                snapshot.now,
+                [sample] if sample else [],
+            ):
+                self.experiments.price_revision += 1
         self.gas_rows = select_rates(
             snapshot.now.astimezone(CHICAGO).date(),
             self.gas_versions,
@@ -1590,6 +1692,7 @@ class Manager:
             else:
                 cooling.clear()
         planning_inputs = (
+            self.confirmed_away(),
             forecasts,
             tier,
             peaks,
@@ -1671,6 +1774,7 @@ class Manager:
                 cooling.task if cooling else None,
                 self.gas_task,
                 self.worker,
+                getattr(self, "validation_task", None),
                 self.fit_task,
                 self.realtime_task,
                 self.evaluation,

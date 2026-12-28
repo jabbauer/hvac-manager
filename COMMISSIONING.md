@@ -1,4 +1,4 @@
-# HVAC Manager 0.5.0b1 • Shadow commissioning
+# HVAC Manager 0.5.0b2 • Shadow commissioning
 
 This local candidate adds measurement and simulation only. A passing lab run does not authorize installation, publication or thermostat control.
 
@@ -20,3 +20,16 @@ This local candidate adds measurement and simulation only. A passing lab run doe
 ## Rollback
 
 If controls change, service calls appear or protection regresses, suspend commissioning. Under separate maintenance authorization, stop Core, restore the exact prior component directory and matching pre-install storage together, then start Core. A complete backup restore also reverts unrelated changes. Verify the prior version, dashboard resource, Shadow state, history and peak latches before resuming observation.
+
+## High-fire recovery study (simulation proposal only)
+
+Use total incremental energy cost over a common horizon. At every rate boundary and stage transition accumulate
+
+    cost = sum(gas_usd_per_therm * gas_input_btuh[stage] * hours / 100000
+             + electricity_usd_per_kwh * electric_kw[stage] * hours)
+
+Include blower-only intervals and residual heat after shutdown. Use input ratings for gas and measured net temperature response for comfort. A comparison requires matching start states, usable signed prices, a common readiness deadline, equal terminal air and building mass within the comparison tolerance, and no added violations. Missing rates or unknown staging with material economic impact must suppress savings.
+
+Compare occupied reference, normal direct recovery, gradual recovery and a simulated high-fire request. For the last candidate, compute one temporary setpoint at the start from the current local indoor reading plus 5°F, rounded to thermostat resolution. Never ratchet it up. Reject it when it exceeds comfort or equipment limits, the staging rules are unknown or the differential fails to clear the configured threshold. Stage transitions remain thermostat decisions. Compare the expected path with a delayed or absent transition. Track actual stage separately from commanded target.
+
+Keep the intended comfort target independent of the temporary request. Restore the intended target when the predicted peak including sensor lag and residual heat reaches that target, or earlier if the measured temperature reaches it. Model cancellation on a hold, manual override, presence change, door, stale measurement, loss of control or peak protection. Reject any strategy relying on a successful second command for safety. A future implementation would need thermostat-local expiry, restart reconciliation, ownership checks and verified rollback. This integration issues no temporary high-fire request.

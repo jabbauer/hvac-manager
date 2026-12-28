@@ -15,6 +15,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .const import CHICAGO, DEFAULTS, DOMAIN, SIGNAL_SNAPSHOT
 from .inputs import HOUR, MINUTE, timestamp
 from .presence import WEEKDAYS, civil_occurrence
+from .price_learning import trace_prices
 from .reconstruction import reconstruction_view
 from .return_forecast import predict
 from .return_learning import EPISODE_LIMIT
@@ -114,6 +115,36 @@ def view(manager):
                 "reason": "awaiting_comparable_shadow_search",
             },
         }
+        diagnostics = archived.get("diagnostics", {})
+        for key in ("calibration", "prices"):
+            experimental[key] = {**diagnostics.get(key, {}), **experimental[key]}
+            if key in diagnostics:
+                experimental[key].update(
+                    status=diagnostics[key]["status"],
+                    reason=diagnostics[key].get("reason"),
+                    checked=diagnostics["checked"],
+                )
+        price_trial = experimental["prices"]
+        price_trial["episodes"] = len(archived.get("episodes", {}))
+        origin = getattr(getattr(manager, "experiments", None), "origin", None)
+        if (
+            origin
+            and price_trial.get("preview_betas")
+            and 0 <= snap.now.timestamp() - price_trial.get("checked", 0) <= 86400
+        ):
+            trace = trace_prices(
+                snap,
+                origin,
+                {int(h): b for h, b in price_trial["preview_betas"].items()},
+            )
+            price_trial["preview_curve"] = [
+                {
+                    "hours": int((slot.start.timestamp() - origin["hour"]) / 3600),
+                    "price": slot.price,
+                }
+                for slot in trace.forecasts
+                if slot.price_quality == "Shadow learned estimate"
+            ]
     if shadow:
         if (deadline := shadow.get("deadline")) and deadline.get(
             "source"

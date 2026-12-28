@@ -174,6 +174,9 @@ def predict(episodes, resident, generation, departure, now):
     for row in episodes:
         if (
             row.quality == "provisional"
+            # A sub-grace outing never became an absence. It must not consume
+            # the one daily vote before a subsequent verified commute.
+            or (row.quality == "rejected" and row.reason == "short_absence")
             or row.resident != resident
             or row.generation != generation
             or not departure - RETENTION <= row.departure < departure

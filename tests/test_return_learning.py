@@ -529,3 +529,17 @@ async def test_learning_options_and_api_maintain_control_isolation(
     assert not learning.people and not learning.entities
     assert (await request("reset"))["residents"] == []
     assert all(not calls for calls in commands.values())
+
+@pytest.mark.parametrize("scope,other_hours", [([RESIDENT], 12), ([], 13)])
+async def test_work_hours_resident_scope(hass, scope, other_hours):
+    await set_home_fixture(hass)
+    settings = {**LEARNING, "work_hours": 13, "work_hours_people": scope}
+    learning = ReturnLearning(hass, "work_scope", settings, PRESENCE)
+    await learning.start(BASE)
+    try:
+        learning.refresh(BASE)
+        for person, hours in ((RESIDENT, 13), (OTHER, other_hours)):
+            observer = learning.observers[learning.resident_keys[person]]
+            assert observer.work_limit == hours * 60 * MINUTE
+    finally:
+        learning.close(BASE)

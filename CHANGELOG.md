@@ -1,6 +1,11 @@
 # Release notes
 
-## v0.5.0b1 (local candidate)
+## v0.5.0b2 (prerelease)
+
+- Added independent Shadow diagnostics for rare Stage 2 calls, learned price previews and daily economic replay. The final reported running average in minutes 55–59 estimates each hourly outcome.
+- Added resident-specific work-zone time limits and preserved qualifying departures after short outings.
+- Updated the daily dashboard and stabilized scrolling on mobile while live readings change.
+- Expanded PJM Sensor setup and coverage guidance. See COMMISSIONING.md for evidence requirements.
 
 - Added prospective Shadow temperature scoring, separate active and passive counts, missing-origin coverage and deadline checks.
 - Added offline thermal studies and signed-price cooling replay with compressor timing, moisture and six-hour recovery checks.

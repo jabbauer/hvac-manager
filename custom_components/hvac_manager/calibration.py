@@ -11,6 +11,7 @@ from .model import Building, Model, advance, train
 from .stage_recovery import MAX_GAP, MIN_WINDOW, WARMUP, verified_stage
 
 TRAIN_MIN = 12
+RARE_TRAIN_MIN = 2
 HOLDOUT_MIN = 3
 APPLICABILITY = 10.0
 STAGES = (1, 2)
@@ -36,8 +37,7 @@ class Calibration:
             field = "small" if stage == 1 else "large"
             return {
                 **baseline,
-                field: baseline.get(field, baseline.get("small", 0.0))
-                + self.terms[stage],
+                field: baseline.get(field, 0.0) + self.terms[stage],
             }
         return self.terms
 
@@ -291,7 +291,7 @@ def stage_effect(stage, adjusted, ablated, reference):
     without_stage = summarize([ablated[key] for key in ids])
     if not ids:
         reason = "no_eligible_exposure"
-    elif len(ids) < HOLDOUT_MIN:
+    elif len(ids) < (1 if stage == 2 else HOLDOUT_MIN):
         reason = "insufficient_holdout_exposure"
     else:
         reason = (
@@ -320,7 +320,21 @@ def validate_profile(holdout, baseline, profile, raw, expired):
         singles[stage] = replay
         effect = effects[stage] = stage_effect(stage, replay, raw, raw)
         summary = summarize(list(replay.values()))
-        if effect["reason"] is None and summary and improves(summary, raw_summary):
+        if (
+            effect["reason"] is None
+            and summary
+            and (
+                improves(summary, raw_summary)
+                or (
+                    stage == 2
+                    and effect["calls"] < HOLDOUT_MIN
+                    and summary["mae"] <= raw_summary["mae"]
+                    and summary["deadline_misses"] <= raw_summary["deadline_misses"]
+                    and summary["conservative_misses"]
+                    <= raw_summary["conservative_misses"]
+                )
+            )
+        ):
             choices.append((single, summary, {stage: effect}))
     if len(effects) == 2 and all(
         effect["reason"] is None for effect in effects.values()
@@ -397,7 +411,14 @@ def calibrate(calls, observations, *, gap, as_of, source, expired=lambda: False)
             counts[stage] += 1
     detail["training_calls"] = {str(stage): n for stage, n in counts.items()}
     detail["holdout_stage_calls"] = dict.fromkeys(map(str, STAGES), 0)
-    stages = tuple(stage for stage in STAGES if counts[stage] >= TRAIN_MIN)
+    stages = tuple(
+        stage
+        for stage in STAGES
+        if counts[stage] >= (RARE_TRAIN_MIN if stage == 2 else TRAIN_MIN)
+    )
+    sparse = 2 in stages and counts[2] < TRAIN_MIN
+    detail["rare_stage_2"] = sparse
+    detail["minimum_training_calls"] = {"1": TRAIN_MIN, "2": RARE_TRAIN_MIN}
     detail["stage_status"] = {
         str(stage): "insufficient_training_calls"
         for stage in STAGES
@@ -431,15 +452,27 @@ def calibrate(calls, observations, *, gap, as_of, source, expired=lambda: False)
     validated = []
     for approach, fit in (
         ("residual", lambda: residual_terms(grouped, baseline, stages, expired)),
-        ("verified", lambda: fitted_terms(grouped, stages, expired)),
+        ("verified", lambda: fitted_terms(grouped, fit_stages, expired)),
     ):
+        # Never fit a free multivariate high-fire model from a few calls.
+        fit_stages = stages
+        if sparse and approach == "verified":
+            fit_stages = tuple(s for s in stages if s != 2)
+            if not fit_stages:
+                continue
         if (terms := fit()) is None:
             continue
         if approach == "residual":
+            if sparse:
+                # Simulated envelope losses and one residual vote per call.
+                # Shrink toward the training model with two prior calls.
+                small = baseline.thermal["small"]
+                prior = baseline.thermal.get("large", 0.0)
+                n = counts[2]
+                estimate = prior + terms[2] * (n + 10) / (n + 2)
+                terms[2] = max(small, min(2 * small, estimate)) - prior
             contributions = [
-                baseline.thermal.get(
-                    "small" if stage == 1 else "large", baseline.thermal["small"]
-                )
+                baseline.thermal.get("small" if stage == 1 else "large", 0.0)
                 + terms[stage]
                 for stage in stages
             ]
@@ -448,7 +481,7 @@ def calibrate(calls, observations, *, gap, as_of, source, expired=lambda: False)
         detail["candidate_terms"][approach] = {
             str(key): value for key, value in terms.items()
         }
-        profile = Calibration(approach, gap, stages, baseline, terms)
+        profile = Calibration(approach, gap, fit_stages, baseline, terms)
         evaluated = validate_profile(holdout, baseline, profile, raw, expired)
         if evaluated is None:
             break

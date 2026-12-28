@@ -194,6 +194,13 @@ class HVACOptions(config_entries.OptionsFlow):
             ):
                 errors["people"] = "return_learning_people_required"
             if not errors:
+                if not user_input.get("work_hours_people"):
+                    user_input = dict(user_input)
+                    user_input.pop("work_hours_people", None)
+                if user_input.get("work_hours") == 12:
+                    user_input = {
+                        k: v for k, v in user_input.items() if k != "work_hours"
+                    }
                 return self.async_create_entry(
                     title="",
                     data={

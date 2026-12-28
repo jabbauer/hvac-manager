@@ -32,6 +32,14 @@ def return_learning_schema(settings):
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="person", multiple=True)
             ),
+            vol.Optional("work_hours", default=settings.get("work_hours", 12)): vol.All(
+                vol.Coerce(int), vol.Range(min=1, max=16)
+            ),
+            vol.Optional(
+                "work_hours_people", default=settings.get("work_hours_people", [])
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="person", multiple=True)
+            ),
             vol.Optional(
                 "work_zones", default=settings.get("work_zones", [])
             ): selector.EntitySelector(
@@ -44,4 +52,8 @@ def return_learning_schema(settings):
 def validate_return_learning(settings):
     if return_learning_mode(settings) != "off" and not settings.get("people"):
         return {"people": "return_learning_people_required"}
+    if not set(settings.get("work_hours_people", ())).issubset(
+        settings.get("people", ())
+    ):
+        return {"work_hours_people": "return_learning_people_required"}
     return {}

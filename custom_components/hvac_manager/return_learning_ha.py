@@ -21,6 +21,7 @@ from .presence import DEFAULT_TRACKER_AGE_MINUTES, WEEKDAYS, linked_trackers
 from .return_learning import (
     EPISODE_LIMIT,
     RETENTION,
+    WORK_LIMIT,
     Report,
     ResidentObservation,
     ReturnHistory,
@@ -94,6 +95,10 @@ class ReturnLearning:
         self.exclusions = presence.get("exclusions", {})
         self.max_age = timedelta(
             minutes=presence.get("tracker_age_minutes", DEFAULT_TRACKER_AGE_MINUTES)
+        )
+        self.work_hours_people = frozenset(settings.get("work_hours_people", ()))
+        self.work_limit = timedelta(
+            hours=min(16, max(1, int(settings.get("work_hours", 12))))
         )
         self.history = ReturnHistory()
         self.metadata = {}
@@ -256,6 +261,9 @@ class ReturnLearning:
                     meta["generation"],
                     self.started if not self.entities else now,
                     self.max_age,
+                    self.work_limit
+                    if not self.work_hours_people or person in self.work_hours_people
+                    else WORK_LIMIT,
                 )
 
     def work_names(self):

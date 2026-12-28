@@ -160,7 +160,7 @@
       },
       "recovery": {
         "title": "Scheduled recovery (Shadow)",
-        "description": "Compare hypothetical recovery schedules while the controller is in Shadow.",
+        "description": "Heating targets set the normal baseline when enabled, including in Automatic. Only confirmed vacancy selects the away target. Recovery comparisons remain in Shadow.",
         "data": {
           "enabled": "Enable scheduled comparisons",
           "heat_occupied": "Occupied heating target (°F)",
@@ -188,7 +188,9 @@
         "data": {
           "mode": "Return learning mode",
           "people": "Residents to observe",
-          "work_zones": "Work zones with long stays"
+          "work_zones": "Work zones with long stays",
+          "work_hours_people": "Residents using this limit (blank for all, others keep 12 hours)",
+          "work_hours": "Maximum unchanged stay in a selected work zone (hours, 1–16)"
         }
       }
     },
