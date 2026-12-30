@@ -60,6 +60,12 @@ def fields(settings, keys, *, entities=False):
             maximum = (
                 1000000 if key.endswith("btuh") else 24 if key == "hold_hours" else 500
             )
+            if key.startswith("door_"):
+                minimum, maximum = {
+                    "door_width": (1, 120),
+                    "door_height": (24, 144),
+                    "door_efficiency": (50, 100),
+                }[key]
             if key.endswith(("dissipation_time", "cycle_off_time")):
                 maximum = 900
             result[field] = vol.All(

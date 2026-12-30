@@ -224,6 +224,9 @@ def view(manager):
         }
         if getattr(manager, "performance", None) and manager.control.mode == "shadow"
         else {},
+        "shadow_accuracy": manager.performance.diagnostics()
+        if hasattr(getattr(manager, "performance", None), "diagnostics")
+        else {},
         "performance_archived": manager.performance.archived_counts()
         if hasattr(getattr(manager, "performance", None), "archived_counts")
         else [],

@@ -351,6 +351,8 @@ class Metrics:
                     else action
                 )
             )
+            if stage == 2:
+                self.duty["stage2_seen"] = 1
             self.duty[key] = self.duty.get(key, 0.0) + dt_minutes
             if defer_heating:
                 self.tail_until = None
@@ -402,6 +404,7 @@ class Metrics:
                 and snap.outdoor is not None
                 and dt <= 6,
                 "source": f"{settings['thermostat']}/{settings['indoor']}/{settings['humidity']}",
+                "stage2_seen": bool(self.duty.get("stage2_seen")),
                 "small": self.duty.get("small", 0.0) / dt,
                 "large": self.duty.get("large", 0.0) / dt,
                 "cool": self.duty.get("cool", 0.0) / dt,

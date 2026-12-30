@@ -96,3 +96,12 @@ test("Conditions keeps outdoor observations and the actual thermostat target sep
   assert.equal(d.observed("target")[0][1],67);
   assert.equal(d.weather("humidity")[0][1],69);
 });
+
+test("Shadow separates strict, practical and retrospective scoring and door energy",()=>{
+  const row={minutes:30,matched:2,pending:1,active:1,inferred:1,door:1,absolute:.125,signed:-.1,
+    persistence:.5,raw:.205,adjusted:.208,impact:.004,excluded:{contact:3,timing:2}};
+  const data={totals:{},shadow_accuracy:{practical:[row],replay:[row],doors:{seconds:3.2,loss:19,gain:0,latent:-3,width:12,height:80,efficiency:95}}};
+  const text=ui.performancePanel(data);
+  for(const label of ["Strict forecast","Practical forecast","Thermal replay","3.2 contact-seconds","19 BTU lost",
+      "3 contact unavailable","2 different timing","0.205 → 0.208","1 with estimated startup"]) assert.ok(text.includes(label),label);
+});

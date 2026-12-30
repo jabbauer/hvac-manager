@@ -1,4 +1,16 @@
-# HVAC Manager 0.5.0b5 • Shadow commissioning
+# HVAC Manager 0.5.0b7 • Shadow commissioning
+
+### Retrospective check
+
+One home, Nov 24–Dec 9, 2026 UTC for fitting and Dec 10–17 UTC for evaluation. Reconstructed 70°F forecasts hold outdoor temperature at its initial value. Replay uses observed conditions and actions. Assumptions include 52,000 and 80,000 BTU/h inputs, 95% efficiency and 12 × 80 inch openings. Historical reports used maximum ages of 15 minutes for room temperature and equipment action, 30 for outdoor temperature and 10 for stage. Prior live plans were unavailable.
+
+| Minutes | Strict | Practical | Replay | Replay MAE °F | Unchanged °F | Door pairs | Base → adjusted MAE °F |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 30 | 11 | 29 | 384 | 0.351 | 0.457 | 62 | 0.4728 → 0.4736 |
+| 60 | 2 | 5 | 249 | 0.402 | 0.397 | 65 | 0.5407 → 0.5415 |
+| 180 | 0 | 0 | 70 | 0.476 | 0.288 | 36 | 0.6566 → 0.6577 |
+
+All 70 three-hour replays included estimated startup. Door correction did not improve paired MAE. Longer replays did not outperform unchanged temperature. Keep the correction diagnostic and investigate the negative bias. Summer latent exchange was checked synthetically only.
 
 This local candidate adds measurement and simulation only. A passing lab run does not authorize installation, publication or thermostat control.
 

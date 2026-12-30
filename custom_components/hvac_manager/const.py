@@ -51,6 +51,9 @@ ENTITY_DOMAINS = dict(
     )
 )
 POLICY = {
+    "door_width": 12.0,
+    "door_height": 80.0,
+    "door_efficiency": 95.0,
     "normal_low": 67.0,
     "normal_high": 84.0,
     "extreme_low": 65.0,
@@ -81,5 +84,5 @@ EQUIPMENT = (
     "deadband",
 )
 ASSET = "/hvac_manager_assets/hvac-manager.js"
-ASSET_MODULE = f"{ASSET}?v=0.5.0b5"
+ASSET_MODULE = f"{ASSET}?v=0.5.0b7"
 SIGNAL_SNAPSHOT = f"{DOMAIN}_snapshot"

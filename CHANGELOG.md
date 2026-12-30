@@ -1,5 +1,17 @@
 # Release notes
 
+## v0.5.0b7 (prerelease)
+
+- Learn switching gaps, observed run lengths and fan dissipation in Shadow.
+- Compare delayed and continuous heat delivery and a separate passive loss fit on later observations.
+- Show cumulative replay errors by heating phase on Performance.
+
+## v0.5.0b6 (prerelease)
+
+- Estimate sensible and latent heat exchange from door contacts in Shadow.
+- Preserve strict scores and add practical forecast validation, thermal replay and exclusion counts.
+- Compare door corrections on paired observations. No changes to automatic control or training.
+
 ## v0.5.0b5 (prerelease)
 
 - Support a primary tracker per resident and keep clear occupancy reports valid between changes. Vacancy confirmation still requires 15 uninterrupted minutes.

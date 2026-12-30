@@ -56,7 +56,7 @@ def action_for(demand, temp, prior, deadband, native=None):
     native = native or {}
     if "heat_differential" in native:
         if heat is not None and (
-            temp < heat
+            temp < heat - native.get("stop_offset", 0)
             if prior == "heating"
             else temp <= heat - native["heat_differential"]
         ):
@@ -105,9 +105,31 @@ def simulate(
         settings.get("slow_temperature", snap.indoor),
         humidity_ratio(snap.indoor, snap.humidity),
     )
+    response = settings.get("_response", {}) if snap.thermostat.mode == "heat" else {}
+    if (
+        response.get("kind")
+        and not settings.get("_shadow_calibration")
+        and snap.thermostat.heating_stage != 2
+    ):
+        state = replace(
+            state, response=(response["kind"], response["memory"], response["coeff"])
+        )
     action = snap.thermostat.action
     elapsed = settings.get("action_minutes", 0.0)
     native = settings.get("ecobee_thresholds") or {}
+    cycles = response.get("cycles", {})
+    switch = cycles.get("switch")
+    simulation_native = native
+    if switch and "heat_differential" not in native:
+        simulation_native = dict(
+            native, heat_differential=switch[0], stop_offset=switch[1]
+        )
+    if (
+        "fan_minutes" in cycles
+        and "heat_dissipation_time" not in native
+        and not settings.get("run_on_minutes")
+    ):
+        settings = dict(settings, run_on_minutes=cycles["fan_minutes"])
     staging = native_staging(settings)
     combined = native.get("staging_rule") == COMBINED and thresholds_known(native)
     capacity_estimate = False
@@ -169,6 +191,10 @@ def simulate(
         and previous_stage is None
     )
     minimums = minimum_on_times(settings)
+    if "observed_floor" in cycles and "heat_min_on_time" not in native:
+        minimums = dict(
+            minimums, heating=max(minimums.get("heating", 0), cycles["observed_floor"])
+        )
     compressor_off = native.get("compressor_min_cycle_off_time")
     last_cooling_end = settings.get("last_cooling_end")
     run_on = peak_run_on(settings, 8)
@@ -238,7 +264,7 @@ def simulate(
                 state.air,
                 action,
                 settings.get("deadband", 0.5),
-                native,
+                simulation_native,
             )
             timer = None
             if demand.mode != "off" and requested != action:

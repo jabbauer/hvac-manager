@@ -82,6 +82,8 @@ async def test_t13_entry_load_unload(hass, enable_custom_integrations, monkeypat
         await manager.worker
     payload = json.loads(message_to_json_bytes(view(manager)))
     assert payload["performance"][0]["pending"] == 1
+    for track in ("replay", "practical"):
+        assert payload["shadow_accuracy"][track][0]["pending"] == 1
     assert payload["performance"][1]["unissued"] == 1
     assert len(manager.performance.pending) == 1
     calls = async_mock_service(hass, "climate", "set_temperature")

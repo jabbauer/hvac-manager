@@ -34,6 +34,7 @@ class Building:
     air: float
     slow: float
     water: float | None = None
+    response: tuple | None = None
 
 
 def saturation(temp_f):
@@ -89,6 +90,17 @@ def advance(
     thermal_offset=0.0,
     thermal_error=None,
 ):
+    response = state.response
+    if response and (large or cooling or thermal is not None):
+        response = None
+    if response and hours > 0:
+        from .adaptive import deliver
+
+        kind, memory, coeff = response
+        small, memory = deliver(kind, memory, small, hours * 3600)
+        response = (kind, memory, coeff)
+        k, l, c, g = coeff
+        thermal = {"outdoor": k, "slow": l, "intercept": c, "small": g}
     features = thermal_features(
         state.air, state.slow, outdoor, small, large, cooling, solar
     )
@@ -135,6 +147,7 @@ def advance(
         state.air + hours * change,
         state.slow + hours / 3 * (state.air - state.slow),
         water,
+        response,
     )
 
 

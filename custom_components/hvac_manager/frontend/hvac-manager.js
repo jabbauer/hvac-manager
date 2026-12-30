@@ -616,6 +616,39 @@ function recoveryScores(scores) {
   }))}</dl>`;
 }
 
+function shadowAccuracy(data) {
+  const s=data.shadow_accuracy;
+  if(!s?.practical || !s.replay) return "";
+  const d=s.doors??{};
+  const errors={restart:"restarted or changed settings",mode:"left Shadow",sampling:"sampling gap",temperature:"temperature missing or late",contact:"contact unavailable",action:"missing action",weather:"outdoor data missing",extended:"door open too long",stage:"stage unknown",model:"model unsupported",capacity:"missing rating or heat gain",impact:"large thermal impact",timing:"different timing",energy:"different heat input"};
+  const deg=v=>numeric(v)?fixed(v,2)+" °F":"—";
+  const fit=s.adaptation??{}, cycles=fit.cycles??{};
+  const names={startup:"Startup",heating:"Established heat",residual:"Residual heat",transition:"Transition",passive:"Passive",other:"Unclassified"};
+  const scores=Object.entries(fit.scores??{}).map(([key,values])=>`<p class="note">${escape(key)} · ${values.map(deg).join(" / ")}</p>`).join("");
+  const group=(title,description,rows,replay)=>`<h3>${title}</h3><p class="note">${description}</p>
+    <div class="score-grid">${rows.map(r=>{
+      const excluded=Object.entries(r.excluded??{}).map(([k,v])=>Number(v)+" "+(errors[k]??"other")).join(" · ");
+      return `<article><div class="top"><h3>${Number(r.minutes)} min</h3><small>${Number(r.matched)} scored · ${Number(r.pending)} pending</small></div>
+        ${r.matched?`<strong>MAE ${deg(r.absolute)}</strong><p class="note">Bias ${deg(r.signed)} · Unchanged ${deg(r.persistence)}</p>
+        <small>${Number(r.active)} active · ${Number(r.door)} with door exposure · ${Number(r.inferred)} with estimated startup</small>`:"<p>Waiting for eligible windows.</p>"}
+        ${replay&&r.phase_count?`<p class="note">Mean contribution per window · ${Number(r.phase_count)} replays · bias / absolute</p>${Object.entries(r.phases??{}).map(([k,v])=>`<p class="note">${names[k]??"Other"} · ${deg(v.bias)} / ${deg(v.absolute)}</p>`).join("")}`:""}
+        ${replay&&r.door?`<p class="note">Door windows only · MAE ${fixed(r.raw,3)} → ${fixed(r.adjusted,3)} °F with adjustment. Mean modeled impact ${fixed(r.impact,3)} °F.</p>`:""}
+        ${excluded?`<p class="note">Excluded · ${escape(excluded)}</p>`:""}
+      </article>`;
+    }).join("")}</div>`;
+  return `<h3>Shadow heating calibration</h3>
+    <p>${escape(fit.status??"Collecting observations")} · ${escape(fit.winner??"baseline")}</p>
+    <p class="note">Observed starts / stops · ${Number(cycles.start_count??0)} / ${Number(cycles.stop_count??0)} · median gaps from target ${deg(cycles.start)} / ${deg(cycles.stop)}. Shortest call ${numeric(cycles.shortest_call)?fixed(cycles.shortest_call,1)+" min":"—"} · fan ${numeric(cycles.fan_median_minutes)?fixed(cycles.fan_median_minutes,1)+" min":"—"}.</p>
+    <p class="note">${cycles.switch?"Learned switching gaps "+cycles.switch.map(deg).join(" / "):"Configured switching thresholds"} · ${Number(fit.passive??0)} passive intervals after 10 minutes off.</p>
+    ${scores?`<p>Validation error · 30 / 60 / 180 min · ${fit.counts.map(Number).join(" / ")} windows</p><p class="note">Delay is 5 min. Tau gives the continuous response time in minutes. Passive fits heat loss separately.</p>${scores}`:""}
+    <h3>Door exchange today</h3>
+    <p>${fixed(d.seconds??0,1)} contact-seconds · ${fixed(d.loss??0,0)} BTU lost · ${fixed(d.gain??0,0)} BTU gained</p>
+    <p class="note">Observed Shadow intervals only. Buoyancy estimate at ${Number(d.width)} × ${Number(d.height)} in per opening, ${Number(d.efficiency)}% furnace efficiency. Separate net latent exchange ${fixed(d.latent??0,0)} BTU for known humidity. Wind and unmonitored doors are excluded.
+    ${d.unknown||d.unpriced||d.missing_rh?"Some contact or weather data was unavailable.":""}</p>
+    ${group("Practical forecast","Original prediction with limited timing and heat-input differences. Brief door openings allowed.",s.practical,false)}
+    ${group("Thermal replay","Frozen model with observed weather and equipment. Main score excludes the experimental door adjustment. The paired comparison below uses only door windows. New series start with beta 6.",s.replay,true)}`;
+}
+
 function performancePanel(data) {
   const rows=data.performance ?? [];
   const error=v=>numeric(v)?`${fixed(v,2)} °F`:"—";
@@ -635,10 +668,11 @@ function performancePanel(data) {
   }).join("");
   return `<div class="scoreboard">
     <div class="top"><h2>Indoor forecast accuracy</h2><small>Shadow · Last 30 Chicago dates</small></div>
-    <p class="note">Mean absolute error in °F. Shorter bars are better. “Unchanged” predicts the starting temperature throughout. Positive bias means the forecast was too warm.</p>
+    <p class="note">Strict forecast · Mean absolute error in °F. Shorter bars are better. “Unchanged” predicts the starting temperature throughout. Positive bias means the forecast was too warm.</p>
     ${rows.length?`<div class="score-grid">${cards}</div>`:"<p>Performance measurements unavailable on this backend.</p>"}
     ${data.performance_archived?.length ? `<p class="note">Current equipment and sensors only. Other configurations retained separately · ${data.performance_archived.map(n=>Number(n)+" quarters").join(", ")}.</p>` : ""}
     <p class="note">One plan per quarter hour at most. We compare only windows with verified heating stages and at most one minute of different equipment operation. Missing data, open or unknown doors and interruptions are excluded. Overlapping windows share observations.</p>
+    ${shadowAccuracy(data)}
     ${recoveryScores(data.recovery_scores)}
     ${coolingPanel(data.cooling_study)}
     <h3>Evidence and operating costs</h3>

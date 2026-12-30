@@ -4,10 +4,12 @@ import hashlib
 import json
 from collections import Counter, deque
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from math import isfinite
 
-from .const import CHICAGO, EQUIPMENT
+from .const import CHICAGO, EQUIPMENT, POLICY
+from .door_replay import TRACKS, Trial, add, exchange, report, valid
+from .inputs import ECOBEE_REPORTING, ECOBEE_STAGE_MISMATCH
 
 THERMAL_KEYS = (
     "thermostat",
@@ -22,7 +24,7 @@ THERMAL_KEYS = (
     "separation",
     *EQUIPMENT,
 )
-SCORE_KEYS = ("score_days", "score_origins")
+SCORE_KEYS = ("score_days", "score_origins", "door_days")
 
 
 def _scope(settings):
@@ -33,6 +35,9 @@ def _scope(settings):
 def _interrupt(rows_by_day):
     for rows in rows_by_day.values():
         for row in rows.values():
+            for track in TRACKS:
+                if count := row.pop(track + "_pending", 0):
+                    add(row, track + "_restart", count)
             if count := row.pop("pending", 0):
                 row["gap"] = row.get("gap", 0) + count
 
@@ -90,12 +95,15 @@ class Window:
     unknown: bool = False
     gap: bool = False
     active: bool = False
+    trial: Trial | None = None
 
     def advance(self, start, stop, action):
         stop = min(stop, self.due)
         while start < stop and self.path:
             end, expected = self.path[0]
             duration = min(end, stop) - start
+            if self.trial and duration > 0:
+                self.trial.record(action, expected, duration)
             if "missing" in (action, expected):
                 self.gap = True
             elif "unverified" in (action, expected):
@@ -128,6 +136,7 @@ class Performance:
 
     def __init__(self, history, settings=None):
         self.history = history
+        self.startup = None
         self.pending = []
         self.recovery_pending = []
         self.recovery = {}
@@ -141,9 +150,12 @@ class Performance:
         # Match legacy scores only to their exact original settings. If ecobee
         # loads late, its earlier cohort can be resumed once thresholds arrive.
         h = self.history
-        scope = "thermal:" + _scope(
-            {k: settings[k] for k in THERMAL_KEYS if k in settings}
-        )
+        self.settings = dict(settings)
+        thermal = {k: settings[k] for k in THERMAL_KEYS if k in settings}
+        for key in ("door_width", "door_height", "door_efficiency"):
+            if self.settings.get(key, POLICY[key]) != POLICY[key]:
+                thermal[key] = self.settings[key]
+        scope = "thermal:" + _scope(thermal)
         legacy = _scope({k: v for k, v in settings.items() if not k.startswith("_")})
         old = h.get("score_scope")
         if old in (scope, legacy):
@@ -153,6 +165,7 @@ class Performance:
         self.recovery_pending.clear()
         self.recovery.clear()
         self.previous = self.day = None
+        self.startup = None
         _interrupt(h.get("score_days", {}))
         archive = h.setdefault("score_cohorts", {})
         previous = {key: h.pop(key, {}) for key in SCORE_KEYS}
@@ -175,7 +188,7 @@ class Performance:
         days = self.history.setdefault("score_days", {})
         return days.setdefault(window.day, {}).setdefault(str(window.horizon), {})
 
-    def issue(self, snap, plan):
+    def issue(self, snap, plan, model=None, slow=None):
         """Freeze only the accepted plan, excluding late or superseded results."""
         if self.previous is None or not plan.steps or snap.indoor is None:
             return
@@ -225,6 +238,15 @@ class Performance:
         self.last_slot = self.history["score_slot"] = slot
         for _, window in available.values():
             row = self.bucket(window)
+            if model is not None:
+                from .adaptive import profile
+
+                monitor = self.history.get("adaptation", {})
+                response = profile(monitor, origin)
+                window.trial = Trial.freeze(snap, model, slow, self.settings)
+                window.trial.seed(snap, response, monitor.get("boundary"))
+                for track in TRACKS:
+                    add(row, track + "_pending")
             row["pending"] = row.get("pending", 0) + 1
             self.pending.append(window)
 
@@ -279,7 +301,68 @@ class Performance:
             self.recovery_pending.clear()
             self.recovery.clear()
 
-    def observe(self, snap, shadow):
+    def diagnostics(self):
+        reports = {track: [] for track in TRACKS}
+        for horizon in HORIZONS:
+            totals = Counter()
+            for rows in self.history.get("score_days", {}).values():
+                totals.update(rows.get(str(horizon), {}))
+            for track in TRACKS:
+                reports[track].append(report(totals, track, horizon))
+        reports["doors"] = {
+            **self.history.get("door_days", {}).get(self.day, {}),
+            "width": self.settings.get("door_width", 12),
+            "height": self.settings.get("door_height", 80),
+            "efficiency": self.settings.get("door_efficiency", 95),
+        }
+        reports["adaptation"] = self.history.get("adaptation", {}).get("fit", {})
+        return reports
+
+    def account_doors(self, start, now):
+        # One ledger across overlapping windows. Split on Chicago midnight.
+        s = self.sample
+        count = sum(x is True for x in s.doors)
+        while start < now:
+            local = datetime.fromtimestamp(start, CHICAGO)
+            stop = min(
+                now,
+                (
+                    local.replace(hour=0, minute=0, second=0, microsecond=0)
+                    + timedelta(days=1)
+                ).timestamp(),
+            )
+            row = self.history.setdefault("door_days", {}).setdefault(
+                local.date().isoformat(), {}
+            )
+            if any(x is None for x in s.doors):
+                add(row, "unknown", stop - start)
+            elif count:
+                seconds = (stop - start) * count
+                add(row, "seconds", seconds)
+                if (
+                    self.fresh
+                    and valid(s.indoor, 35, 125)
+                    and valid(s.outdoor, -120, 160)
+                ):
+                    sensible, latent = exchange(
+                        s.indoor,
+                        s.outdoor,
+                        s.humidity,
+                        s.outdoor_rh,
+                        seconds,
+                        self.settings.get("door_width", 12),
+                        self.settings.get("door_height", 80),
+                    )
+                    add(row, "loss" if sensible < 0 else "gain", abs(sensible))
+                    if latent is not None:
+                        add(row, "latent", latent)
+                    else:
+                        add(row, "missing_rh", seconds)
+                else:
+                    add(row, "unpriced", seconds)
+            start = stop
+
+    def observe(self, snap, shadow, outdoor_fresh=True):
         now = snap.now.timestamp()
         if self.previous and now < self.previous[0]:
             return
@@ -307,8 +390,32 @@ class Performance:
             self.history.setdefault("score_origins", {}).setdefault(
                 self.day, {}
             ).setdefault(str(slot), None)
+        current = reading(snap)
         if self.previous:
             start, action, invalid = self.previous
+            # Provisional until a same-call, timely Stage 1 confirmation. Never
+            # infer a late transition, a Stage 2 startup or a missing provider.
+            pending = (
+                current == "unverified"
+                and snap.quality.get("Heating stage") == ECOBEE_STAGE_MISMATCH
+            )
+            startup = self.startup if shadow and now - start <= MAX_GAP else None
+            confirmed = (
+                startup is not None and now - startup <= 300 and current == "heat1"
+            )
+            if not pending or startup is None or now - startup > 300:
+                self.startup = None
+            if (
+                shadow
+                and self.settings.get("stage_source")
+                and now - start <= MAX_GAP
+                and pending
+                and action in ("idle", "off", "fan")
+                and self.sample.quality.get("Heating stage") == ECOBEE_REPORTING
+            ):
+                self.startup = now
+            if shadow and now - start <= MAX_GAP:
+                self.account_doors(start, now)
             remaining = []
             recovering = []
             for window in self.pending + self.recovery_pending:
@@ -323,6 +430,29 @@ class Performance:
                     or not shadow
                     or any(door is not False for door in snap.doors)
                 )
+                if trial := window.trial:
+                    if now - start > MAX_GAP:
+                        trial.reason = "sampling"
+                    elif any(x is None for x in snap.doors):
+                        trial.reason = "contact"
+                    else:
+                        trial.estimated = (
+                            action == "unverified"
+                            and startup is not None
+                            and (
+                                confirmed
+                                or self.startup is not None
+                                and now < window.due
+                            )
+                        )
+                        if trial.estimated and now > start:
+                            trial.inferred = True
+                        trial.step(
+                            self.sample,
+                            "heat1" if trial.estimated else action,
+                            min(now, window.due) - start,
+                            self.fresh,
+                        )
                 window.advance(start, now, action)
                 if shadow and now < window.due:
                     (recovering if is_recovery else remaining).append(window)
@@ -335,6 +465,8 @@ class Performance:
                     self.recovery[str(window.horizon)] = result
                     continue
                 row = self.bucket(window)
+                if window.trial:
+                    window.trial.finish(row, window, now, snap.indoor, shadow)
                 row["pending"] -= 1
                 row[outcome] = row.get(outcome, 0) + 1
                 if outcome == "matched":
@@ -352,6 +484,10 @@ class Performance:
         if not shadow or now - self.recovery.get("due", now) > 86400:
             self.recovery.clear()
             self.recovery_pending.clear()
+        if not shadow:
+            self.startup = None
+        self.sample = snap
+        self.fresh = outdoor_fresh
         self.previous = (
             (now, reading(snap), any(d is not False for d in snap.doors))
             if shadow

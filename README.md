@@ -2,6 +2,14 @@
 
 HVAC Manager is a Home Assistant custom integration for one thermostat. It supports HomeKit control, paired ecobee equipment reporting, a selected WeatherFlow forecast, PJM Sensor peak decisions, combined electricity rates and Nicor Rate 1 marginal gas costs. New installations start in **Shadow**, which observes and plans without issuing thermostat commands.
 
+## Adaptive heating in Shadow
+
+Performance shows the nightly comparison of the existing model, five-minute delay and continuous delivery with 2, 5 and 8 minute time constants. Separate passive candidates estimate indoor–outdoor loss after ten minutes without heat. Replays break errors into startup, established heating, residual heat, transition and passive intervals. The phase follows the interval start. Unknown starting phases remain unclassified until a transition.
+
+The daily fit uses up to 30 days of local observations. It trains on the first 70% and compares overlapping windows from the remaining 30%. It requires 60 passive samples, 12 windows per horizon and 12 heated hour windows. A replacement must reduce summed mean absolute error by over 5% and stay within 0.01°F of baseline or better at each horizon. Estimates expire after 48 hours. Thermal delay never shifts fuel accounting.
+
+Stable-target transitions are checked against later equipment states. Learned switching gaps require at least 20 starts and stops spanning two days, 1,800 monitoring samples and at least ten later transitions. The error must improve by over two percentage points and stay at or below 20%. Manual and imported equipment thresholds take priority. A repeatedly observed minimum can lengthen the generic simulated runtime. It cannot establish the device setting. All new estimates affect Shadow simulations only.
+
 ## What to connect
 
 Start in **Shadow**. Setup requires a HomeKit thermostat and a primary indoor temperature sensor. Those two inputs let you inspect current conditions. A complete forecast, cost comparison or peak response needs additional evidence. Leave unavailable optional fields blank, including prefilled examples that do not exist in your installation.
@@ -264,3 +272,15 @@ An orderly Home Assistant shutdown saves the control state, learning, model, obs
 The local Linux validation environment covers Core 2026.2.0 and 2026.2.3 on Python 3.13, plus Core 2026.8.2 on Python 3.14. Fetch the public v0.1.5 tag and set `HVAC_MANAGER_LEGACY_REF=v0.1.5` to include the isolated upgrade and rollback test. Run `python -m pytest`, `ruff check .`, `ruff format --check .`, `node --check custom_components/hvac_manager/frontend/hvac-manager.js`, and `node --test tests/test_shadow_frontend.cjs tests/test_return_frontend.cjs tests/test_daily_frontend.cjs`.
 
 Read the [release notes](CHANGELOG.md) for changes and validation scope.
+
+### Door exchange and Shadow performance
+
+Open **HVAC → Performance**. Strict scores continue across the upgrade. Practical and replay scores begin with new forecasts. Quarter-hour windows overlap, so they are not independent trials.
+
+- **Strict** requires verified equipment timing within one minute in total and continuously closed contacts.
+- **Practical** compares the original prediction with the measured endpoint. At 30, 60 and 180 minutes it allows 3, 5 and 10 minutes of different equipment operation. Heating input must agree within 10% of planned BTU or one minute of Stage 1 input, whichever is larger.
+- **Thermal replay** freezes the initial model and runs it against observed weather and equipment. Subsequent room temperatures never reset the simulation. The main score uses the existing model. A separate paired comparison measures the effect of door corrections on exactly the same windows. Replay cannot establish forecast accuracy or realized savings.
+
+The new tracks can estimate the start of a continuous heating call if local heating begins before ecobee responds and Stage 1 confirms within five minutes. A Stage 2 confirmation cannot qualify. Missing contacts, sampling gaps over 120 seconds and endpoints more than 60 seconds late are excluded. The limits are 30 seconds continuously open and 60, 90 or 180 cumulative contact-seconds by horizon. Modeled disturbances of 0.50°F or more are excluded. Counts show one primary reason per exclusion.
+
+Under **Options → Policy**, set effective opening width and height in inches and estimated furnace efficiency. Both contacts share the defaults of 12 × 80 inches and 95%. Different settings separate scoring histories. The buoyancy estimate uses one-way flow with a discharge coefficient of 0.65, air density of 1.2 kg/m³ and a neutral plane at mid-height. Wind and unmonitored doors remain unknown. The daily totals count each observed contact-second once. Latent exchange uses available humidity ratios at standard pressure and stays separate from sensible heat. The experimental replay converts sensible BTU to °F using rated Stage 1 input times efficiency divided by fitted Stage 1 gain per hour. No door correction feeds control, billing or model training.

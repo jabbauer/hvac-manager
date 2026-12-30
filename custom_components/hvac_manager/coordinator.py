@@ -26,6 +26,7 @@ from homeassistant.helpers.event import (
 from homeassistant.helpers.storage import Store
 from pypdf.errors import PyPdfError
 
+from . import adaptive
 from .actuator import Actuator, commanded_echo
 from .comparison import required_horizon
 from .const import CHICAGO, DEFAULTS, DOMAIN, EQUIPMENT, POLICY, SIGNAL_SNAPSHOT
@@ -207,6 +208,9 @@ class Manager:
         self.learning_saved_version = self.learning.version
         self.metrics = Metrics(self.records.history)
         self.dashboard = Dashboard(self.hass, self.settings)
+        self.adaptation = self.records.history.setdefault("adaptation", {})
+        for key in ("last", "recent", "boundary"):
+            self.adaptation.pop(key, None)
         self.performance = Performance(self.records.history, self.settings)
         self.experiments = ShadowEvidence(
             self.records.history,
@@ -758,6 +762,10 @@ class Manager:
                     if self.metrics.action_since
                     else 0.0,
                 }
+                if self.control.mode == "shadow" and hasattr(self, "adaptation"):
+                    settings["_response"] = adaptive.profile(
+                        self.adaptation, sampled_now.timestamp()
+                    )
                 if self.metrics.slow is not None:
                     settings["slow_temperature"] = self.metrics.slow
                 if shadow_request is not None:
@@ -844,7 +852,9 @@ class Manager:
                     if self.control.mode == "shadow" and (
                         scores := getattr(self, "performance", None)
                     ):
-                        scores.issue(snapshot, result)
+                        scores.issue(
+                            snapshot, result, model, settings.get("slow_temperature")
+                        )
                     self.queue_evaluation()
                     self.publish()
                     if self.control.mode == "shadow" and hasattr(
@@ -1049,6 +1059,25 @@ class Manager:
         try:
             rows = list(self.records.history.get("observations", ()))
             model = await self.hass.async_add_executor_job(train, self.model, rows)
+            if self.control.mode == "shadow" and hasattr(self, "adaptation"):
+                source = "/".join(
+                    str(self.settings.get(k))
+                    for k in ("thermostat", "indoor", "humidity")
+                )
+                try:
+                    report = await self.hass.async_add_executor_job(
+                        adaptive.calibrate,
+                        [r for r in rows if r.get("source") == source],
+                        list(self.adaptation.get("events", ())),
+                        datetime.now(UTC).timestamp(),
+                        list(self.adaptation.get("samples", ())),
+                        dict(self.settings),
+                    )
+                    if not self.closed and self.control.mode == "shadow":
+                        self.adaptation["fit"] = report
+                except Exception:
+                    _LOGGER.exception("Shadow response fit failed")
+                    self.adaptation.pop("fit", None)
             if not self.closed:
                 self.model = model
                 self.records.history["last_fit"] = (
@@ -1642,7 +1671,12 @@ class Manager:
             outdoor_fresh=outdoor_fresh,
         )
         if scores := getattr(self, "performance", None):
-            scores.observe(self.snapshot, self.control.mode == "shadow")
+            if hasattr(self, "adaptation"):
+                if self.control.mode == "shadow":
+                    adaptive.observe(self.adaptation, self.snapshot, self.settings)
+                else:
+                    self.adaptation.pop("last", None)
+            scores.observe(self.snapshot, self.control.mode == "shadow", outdoor_fresh)
         if dashboard := getattr(self, "dashboard", None):
             if coverage:
                 for stamp in coverage["missing"]:
